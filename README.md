@@ -50,6 +50,9 @@ rules as the command line.
   While a file is being sent you can set up the next one and add it to the
   queue. The queue waits for you if you press Stop, or if every request in a
   file fails.
+- Paste a curl example from an API's docs into the template box or the URL box,
+  and it is turned into a template. Keys in it are replaced with `${NAME}`. A
+  bare JSON example becomes the body of the request already there.
 - Save setups by name (the request, duplicates and pace) and switch between
   them. Secrets typed into the page are not saved. Setups are kept in
   `setups.json` in `%APPDATA%\rowcall` on Windows and `~/.config/rowcall`

@@ -59,6 +59,15 @@ def rewrite(text: str, method: str, url: str, fields: list[dict] | None) -> str:
     return text
 
 
+def with_json_body(text: str, method: str, url: str, body: Any) -> str:
+    """Put a JSON body, such as an example from API docs, into the template that was there before."""
+    try:
+        text = rewrite(text, method, url, None)
+    except TemplateError:
+        text = rewrite("", method, url, None)  # what was there could not be used anyway
+    return _set_key(text, "body", body)
+
+
 def _load(text: str) -> dict:
     try:
         raw = yaml.safe_load(text)

@@ -189,10 +189,11 @@ dialog .bar { margin-top: 18px; }
         </div>
       </div>
       <textarea id="template" spellcheck="false" autocapitalize="off" aria-describedby="templateHelp"></textarea>
+      <div class="hold" id="curlNote" role="status" hidden></div>
       <div id="columns" hidden>
         <div class="chips" id="chips"></div>
       </div>
-      <p class="faint" id="templateHelp" style="margin-top:8px">The same request as text, for headers, auth and saving. It stays in step with the fields above. Write <code>{{column}}</code> for a CSV value and <code>${NAME}</code> for a secret.
+      <p class="faint" id="templateHelp" style="margin-top:8px">You can paste a curl or JSON example from API docs here. This is the same request as text, for headers, auth and saving. It stays in step with the fields above. Write <code>{{column}}</code> for a CSV value and <code>${NAME}</code> for a secret.
         If the API uses Basic auth, <button class="link" id="addAuth">add a Basic auth section</button>.</p>
     </section>
     <section>
@@ -574,6 +575,19 @@ function showSample() {
   $("headerHint").hidden = !$("header").checked || !columns.some(name => name.includes("@") || /^[\d.,+-]+$/.test(name));
 }
 
+const isCurl = text => /^\s*(\$\s+)?curl(\.exe)?\s/i.test(text);
+// A bare JSON example. A template can also be written as {url: ...}, so leave those alone.
+const isJson = text => /^\s*[{[]\s*["{[]/.test(text) && !/^\s*\{[^{}]*"?url"?\s*:/.test(text);
+let lastTemplate = ""; // what was in the box before an example was pasted over it
+$("url").addEventListener("paste", e => {
+  const text = e.clipboardData.getData("text");
+  if (!isCurl(text)) return;
+  e.preventDefault();
+  $("url").blur(); // so the converted URL can be filled in
+  $("template").value = text;
+  textEdited();
+});
+
 /* Fields and template text. The text is what gets checked and sent; the fields are a view of it. */
 function textEdited(delay = 0) {
   changed();
@@ -582,8 +596,19 @@ function textEdited(delay = 0) {
     if (delay) await new Promise(r => setTimeout(r, delay));
     if (mine !== syncs) return syncing;
     try {
+      $("curlNote").hidden = true;
+      const text = $("template").value;
+      if (isCurl(text) || isJson(text)) {
+        const made = await call("/api/example", { example: text, before: lastTemplate, method: $("method").value, url: $("url").value.trim() });
+        if (mine !== syncs) return syncing;
+        $("template").value = made.template;
+        $("curlNote").textContent = [isCurl(text) ? "Converted from curl." : "Used this JSON as the body.", ...made.todo,
+          ...(made.template.includes("body:") ? ["Under JSON fields, choose which values come from your CSV. The rest are the same for every row."] : [])].join(" ");
+        $("curlNote").hidden = false;
+      }
       const reply = await call("/api/fields", { template: $("template").value });
       if (mine !== syncs) return syncing;
+      lastTemplate = $("template").value;
       fields = reply.fields;
       if (document.activeElement !== $("url")) $("url").value = reply.url;
       $("method").value = reply.method;
@@ -591,7 +616,7 @@ function textEdited(delay = 0) {
     } catch (error) {
       if (mine !== syncs) return syncing;
       fields = [];
-      mapReason(`Fix the template text to edit fields here: ${error.message}`);
+      mapReason(isCurl($("template").value) || isJson($("template").value) ? error.message : `Fix the template text to edit fields here: ${error.message}`);
     }
     drawFields();
     return "";
@@ -614,7 +639,7 @@ function fieldsEdited(withFields = true) {
         template: $("template").value, method: $("method").value, url: $("url").value.trim(), fields: mapLocked || !withFields ? null : fields,
       });
       if (mine !== syncs) return syncing;
-      $("template").value = reply.template;
+      $("template").value = lastTemplate = reply.template;
       noteSetup();
       drawUnused();
       if (!mapLocked) showError("mapError");

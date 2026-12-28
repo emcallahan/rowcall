@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Mapping, TextIO
 from urllib.parse import parse_qs, urlparse
 
-from . import mapping
+from . import curl, mapping
 from .csvio import CsvData, CsvError, parse_csv
 from .results import ResultsWriter
 from .runner import (
@@ -153,6 +153,22 @@ class App:
         data = _csv_from(body)
         sample = [[row.values[name][:200] for name in data.columns] for row in data.rows[:SAMPLE_ROWS]]
         return {"columns": data.columns, "rows": len(data.rows), "sample": sample}
+
+    def read_example(self, body: dict) -> dict:
+        """Turn a pasted curl command or JSON body into a template."""
+        text = str(body.get("example") or "")
+        try:
+            if not curl.is_curl(text):
+                try:
+                    example = json.loads(text)
+                except ValueError as exc:
+                    raise UiError(f"This looks like JSON, but it isn't valid: {exc}") from None
+                before = [str(body.get(key) or "") for key in ("before", "method", "url")]
+                return {"template": mapping.with_json_body(*before, example), "todo": []}
+            template, todo = curl.to_template(text)
+        except TemplateError as exc:
+            raise UiError(str(exc)) from None
+        return {"template": template, "todo": todo}
 
     def read_fields(self, body: dict) -> dict:
         try:
@@ -590,6 +606,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/setups/save": app.save_setup,
             "/api/setups/delete": app.delete_setup,
             "/api/columns": app.read_columns,
+            "/api/example": app.read_example,
             "/api/fields": app.read_fields,
             "/api/template": app.write_fields,
             "/api/check": app.check_inputs,

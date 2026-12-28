@@ -343,6 +343,18 @@ def test_damaged_setups_file_is_never_overwritten(ui, tmp_path):
     assert path.read_text(encoding="utf-8") == "{oops"
 
 
+def test_pasted_examples_become_templates(ui):
+    made = ui.call("/api/example", {"example": "curl -X PUT https://x.example/{id} -u key: -d '{\"a\": \"b\"}'"}).json()
+    assert made["todo"] == ["Put the real value for {id} in the URL."]
+    before = made["template"] + "# mine\n"
+    # A JSON example replaces only the body.
+    reply = ui.call("/api/example", {"example": '{"c": {"d": 1}}', "before": before, "method": "PUT", "url": "https://x.example/7"})
+    text = reply.json()["template"]
+    assert "username: ${API_KEY}" in text and "# mine" in text and "https://x.example/7" in text
+    assert [f["path"] for f in ui.call("/api/fields", {"template": text}).json()["fields"]] == ["c.d"]
+    assert ui.call("/api/example", {"example": '{"c": '}).status_code == 400
+
+
 def test_missing_column_is_named(ui, server):
     found = ui.call("/api/check", inputs(server, [("1", "a")], path="/{{nope}}")).json()
     assert found["missing_columns"] == ["nope"]
