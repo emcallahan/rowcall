@@ -91,3 +91,45 @@ def test_lists_columns_and_env_vars():
 def test_rejects_bad_templates(raw, message):
     with pytest.raises(TemplateError, match=message):
         parse_template(raw)
+
+
+def filled(body, row, env=None):
+    return render(parse_template({"url": "https://api.example.com", "body": body}), row, env or {}).body
+
+
+def test_column_names_with_spaces():
+    template = parse_template({"url": "https://api.example.com/{{ First Name }}"})
+    assert template.columns() == {"First Name"}
+    assert render(template, {"First Name": "Ann B"}, {}).url == "https://api.example.com/Ann%20B"
+
+
+def test_env_style_text_in_a_cell_is_never_filled_in():
+    assert filled({"note": "{{note}}"}, {"note": "${SECRET}"}, {"SECRET": "leaked"}) == {"note": "${SECRET}"}
+
+
+def test_typed_and_optional_values():
+    body = {"n": "{{n | number}}", "f": "{{f|number}}", "b": "{{b | true/false}}", "o": "{{o | optional}}", "l": ["{{o | number | optional}}", "x"]}
+    assert filled(body, {"n": "42", "f": "-1.5", "b": "Yes", "o": " "}) == {"n": 42, "f": -1.5, "b": True, "l": ["x"]}
+
+
+@pytest.mark.parametrize("kind, text", [("number", "007"), ("number", "1,000"), ("number", "abc"), ("number", "1e999"), ("true/false", "maybe")])
+def test_values_that_do_not_fit_their_type(kind, text):
+    with pytest.raises(TemplateError, match="column 'v' is"):
+        filled({"v": "{{v | " + kind + "}}"}, {"v": text})
+
+
+def test_a_bar_can_be_part_of_a_column_name():
+    assert filled({"v": "{{a | b | number}}"}, {"a | b": "1"}) == {"v": 1}
+
+
+@pytest.mark.parametrize("raw", [{"url": "https://x.example/{{id | number}}"}, {"url": "https://x.example", "body": {"a": "Hi {{n | optional}}"}}, {"url": "https://x.example", "body": "{{n | optional}}"}])
+def test_types_only_work_as_whole_json_values(raw):
+    with pytest.raises(TemplateError, match="whole JSON value"):
+        parse_template(raw)
+
+
+def test_unquoted_date_in_body_is_explained():
+    import datetime
+
+    with pytest.raises(TemplateError, match="quotes around 2026-01-31"):
+        parse_template({"url": "https://x.example", "body": {"d": datetime.date(2026, 1, 31)}})

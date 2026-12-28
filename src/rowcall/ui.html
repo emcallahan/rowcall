@@ -1,0 +1,1279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rowcall</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23234e9c' d='M1 2h14v3H1zM1 7h14v3H1zM1 12h8v3H1z'/%3E%3C/svg%3E">
+<style>
+/* A roll book: pale green register paper, blue-black ink, red pencil for trouble. */
+:root {
+  color-scheme: light dark;
+  --paper: #e3ebe1; --sheet: #f8fbf6; --rule: #b7c8b6; --ink: #1b2a3c; --faint: #55645f;
+  --blue: #234e9c; --on-blue: #fff; --good: #2f7a4b; --bad: #b3261e; --bad-wash: #f7e3df; --blank: #cfdccd;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #14211c; --sheet: #1c2c26; --rule: #3c5247; --ink: #e4ede4; --faint: #a3b5aa;
+    --blue: #9dbcf5; --on-blue: #14233f; --good: #6cc48d; --bad: #ff9c90; --bad-wash: #43241f; --blank: #3a5045;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--paper); color: var(--ink);
+  font: 16px/1.5 Seravek, "Gill Sans Nova", Candara, Ubuntu, Calibri, "Noto Sans", sans-serif;
+}
+header { padding: 20px 28px 16px; display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; }
+h1 { font-size: 26px; line-height: 1.1; margin: 0; }
+header p { margin: 0; color: var(--faint); }
+main { display: grid; grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr); border-top: 1px solid var(--rule); flex: 1; min-height: 0; }
+.inputs, .roll { overflow-y: auto; }
+.inputs { padding: 24px 28px 0; border-right: 1px solid var(--rule); }
+.roll { padding: 24px 28px 40px; background: var(--sheet); min-width: 0; }
+h2 { font-size: 19px; line-height: 1.3; margin: 0 0 8px; }
+h3 { font-size: 16px; margin: 0 0 6px; }
+.check { position: sticky; bottom: 0; background: var(--paper); border-top: 1px solid var(--rule); margin: 0 -28px; padding: 12px 28px; }
+.inputs section { margin-bottom: 26px; }
+.roll section { margin-top: 28px; }
+p { margin: 0 0 8px; max-width: 68ch; }
+.faint { color: var(--faint); }
+.bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+button, .pick {
+  font: inherit; font-weight: 600; color: var(--blue); background: var(--sheet); border: 1px solid var(--blue);
+  border-radius: 3px; padding: 6px 14px; cursor: pointer; display: inline-block;
+}
+button.main { background: var(--blue); color: var(--on-blue); padding: 9px 20px; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+:focus-visible, .pick:focus-within { outline: 3px solid var(--blue); outline-offset: 2px; }
+.pick, .inputs, .roll { position: relative; }
+.pick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.drop { border: 1px dashed var(--faint); padding: 16px; border-radius: 3px; }
+.over { background: var(--sheet); outline: 2px solid var(--blue); }
+.name { overflow-wrap: anywhere; font-weight: 600; }
+textarea, input[type=password], input[type=number] {
+  font: 14px/1.5 var(--mono); color: var(--ink); background: var(--sheet); border: 1px solid var(--faint);
+  border-radius: 3px; padding: 8px 10px; width: 100%;
+}
+textarea { height: 250px; resize: vertical; display: block; white-space: pre; overflow: auto; }
+textarea::placeholder { color: var(--faint); opacity: 1; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; max-height: 116px; overflow: auto; padding: 3px; }
+.chips button { font: 13px/1.4 var(--mono); padding: 2px 8px; border-color: var(--rule); }
+.sample { margin: 10px 0 0; overflow-x: auto; }
+.sample table { border-collapse: collapse; font-size: 14px; }
+.sample td, .sample th { text-align: left; padding: 3px 14px 3px 0; border-bottom: 1px solid var(--rule); white-space: nowrap; max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+select, .map input[type=text], #url {
+  font: inherit; font-size: 15px; color: var(--ink); background: var(--sheet); border: 1px solid var(--faint);
+  border-radius: 3px; padding: 6px 8px; width: 100%; min-width: 0; height: 36px;
+}
+.map input.path, #url { font-family: var(--mono); font-size: 14px; }
+.request { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 8px; margin-bottom: 18px; }
+.map { list-style: none; margin: 0 0 10px; padding: 0; }
+.map li { border-top: 1px solid var(--rule); padding: 10px 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 36px; gap: 6px 8px; align-items: center; }
+.map li:last-child { border-bottom: 1px solid var(--rule); }
+.map .remove { height: 36px; padding: 0; font-size: 20px; line-height: 1; border-color: var(--rule); }
+.map label { font-size: 14px; display: flex; gap: 6px; align-items: center; }
+.map .fixed { grid-column: 1 / -1; }
+.maphead { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 36px; gap: 8px; font-size: 14px; color: var(--faint); font-weight: 600; margin-bottom: 4px; }
+#mapper { width: min(640px, 94vw); }
+.mapper { list-style: none; margin: 12px 0 0; padding: 0; max-height: 50vh; overflow: auto; }
+.mapper li { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 6px 14px; align-items: center; padding: 10px 4px; border-top: 1px solid var(--rule); }
+.mapper b, .mapper small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mapper small { color: var(--faint); font-size: 14px; }
+.mapper input { grid-column: 2; font: 14px/1.4 var(--mono); color: var(--ink); background: var(--sheet); border: 1px solid var(--faint); border-radius: 3px; padding: 6px 8px; height: 36px; min-width: 0; }
+.setup select { flex: 1 1 150px; }
+.files, .queue { list-style: none; margin: 10px 0 0; padding: 0; }
+.files li, .queue li { display: flex; gap: 10px; align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--rule); }
+.files .name, .queue .name { flex: 0 1 auto; }
+.files .faint, .queue .faint { flex: 1; }
+.files button, .queue button.small { border: 0; background: none; padding: 0 4px; font-weight: 600; }
+.queue { max-height: 230px; overflow: auto; }
+.queue button.name { background: none; border: 0; padding: 0; text-align: left; text-decoration: underline; }
+.queue li.shown { box-shadow: inset 4px 0 0 var(--blue); padding-left: 12px; }
+#queueArea { border-bottom: 1px solid var(--ink); padding-bottom: 16px; margin-bottom: 20px; }
+.hold { border-left: 4px solid var(--blue); padding: 8px 14px; margin: 12px 0; }
+#back { margin-bottom: 10px; }
+#ask input { font: inherit; width: 100%; height: 38px; padding: 6px 8px; color: var(--ink); background: var(--sheet); border: 1px solid var(--faint); border-radius: 3px; }
+.rate { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.rate input { width: 100px; height: 36px; }
+.rate select { width: 130px; }
+.nested { margin: 10px 0 0 25px; }
+.nested .tick { margin-bottom: 4px; }
+.picks { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 4px 0 4px 25px; max-height: 150px; overflow: auto; }
+.picks label { display: flex; gap: 6px; align-items: baseline; }
+.link { font: inherit; padding: 0; border: 0; background: none; text-decoration: underline; }
+.field { display: block; margin: 10px 0; }
+.pace { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; }
+summary { cursor: pointer; color: var(--blue); font-weight: 600; }
+.error { background: var(--bad-wash); border-left: 4px solid var(--bad); padding: 10px 14px; margin: 12px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+/* The roll: one mark per row, in file order. */
+.marks { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--mark, 14px), 1fr)); gap: 3px; margin: 14px 0 10px; }
+.marks i { height: 22px; background: var(--blank); }
+:is(.marks, .key) .ready { box-shadow: inset 0 0 0 1.5px var(--blue); background: none; }
+:is(.marks, .key) .repeat { background: linear-gradient(to top, var(--blue) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--blue); }
+:is(.marks, .key) .sent_ok { background: var(--good); }
+:is(.marks, .key) :is(.problem, .skipped) { background: repeating-linear-gradient(135deg, var(--bad) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1.5px var(--bad); }
+:is(.marks, .key) :is(.sent_failed, .interrupted) { background: var(--bad); }
+:is(.marks, .key) .not_sent { background: var(--blank); }
+.key { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 14px; }
+.key span { display: inline-flex; align-items: center; gap: 6px; }
+.key i { background: var(--blank); width: 14px; height: 14px; }
+.count { font-size: 24px; line-height: 1.25; font-weight: 600; margin: 0; max-width: none; }
+.list { width: 100%; border-collapse: collapse; font-size: 15px; }
+.list th { text-align: left; font-weight: 600; color: var(--faint); }
+.list td, .list th { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--rule); vertical-align: top; overflow-wrap: anywhere; }
+.list td:not(:last-child), .list th:not(:last-child) { white-space: nowrap; overflow-wrap: normal; width: 1%; }
+.scroll { max-height: 340px; overflow: auto; }
+.list small { display: block; color: var(--faint); font: 13px/1.45 var(--mono); }
+.bad { color: var(--bad); font-weight: 600; }
+.good { color: var(--good); font-weight: 600; }
+pre { font: 13.5px/1.55 var(--mono); margin: 0; padding: 12px 14px; border: 1px solid var(--rule); overflow: auto; max-height: 340px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.between { justify-content: space-between; margin-bottom: 8px; }
+.path { font: 14px/1.5 var(--mono); overflow-wrap: anywhere; }
+label.tick { display: flex; gap: 8px; align-items: baseline; margin-bottom: 12px; }
+dialog { background: var(--sheet); color: var(--ink); border: 1px solid var(--ink); border-radius: 3px; padding: 24px 26px; width: min(480px, 92vw); }
+dialog::backdrop { background: rgb(10 25 20 / .5); }
+dialog .bar { margin-top: 18px; }
+@media (max-width: 860px) {
+  main { grid-template-columns: minmax(0, 1fr); }
+  body { height: auto; }
+  .inputs, .roll { overflow: visible; }
+  .check { margin: 0 -18px; padding: 12px 18px; }
+  .inputs { border-right: 0; border-bottom: 1px solid var(--rule); }
+  header, .inputs, .roll { padding-left: 18px; padding-right: 18px; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>rowcall</h1>
+  <p>One API call per row of a CSV. Nothing is sent until you confirm.</p>
+</header>
+<main>
+  <div class="inputs">
+    <fieldset id="inputs" style="border:0;margin:0;padding:0;min-width:0">
+    <section>
+      <h2><label for="setup">Setup</label></h2>
+      <div class="bar setup"><select id="setup"></select><button id="saveSetup">Save</button><button id="saveSetupAs">Save as</button><button id="deleteSetup">Delete</button></div>
+      <p class="faint" id="setupNote" style="margin-top:8px"></p>
+      <div class="error" id="setupError" role="alert" hidden></div>
+    </section>
+    <section>
+      <h2>CSV files</h2>
+      <div class="drop bar" id="csvDrop">
+        <label class="pick">Add CSV files<input type="file" id="csvFile" accept=".csv,text/csv" multiple></label>
+        <span class="faint">or drop them here</span>
+      </div>
+      <ul class="files" id="files"></ul>
+      <label class="tick" style="margin:10px 0 0"><input type="checkbox" id="header" checked> First row has the column names</label>
+      <p class="faint" id="headerHint" hidden>The first row looks like data. If it is, untick this so it gets sent too.</p>
+      <p class="faint" id="sampleTitle" style="margin:10px 0 0" hidden></p>
+      <div class="sample" id="sample" tabindex="0" role="region" aria-label="First rows of the CSV" hidden></div>
+    </section>
+    <section>
+      <h2>Request</h2>
+      <div class="request">
+        <select id="method" aria-label="Method"><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>GET</option><option>HEAD</option><option>OPTIONS</option></select>
+        <input type="text" id="url" aria-label="URL" placeholder="https://api.example.com/users" spellcheck="false" autocapitalize="off">
+      </div>
+      <h3>JSON fields</h3>
+      <p class="faint" id="mapHelp">Choose which columns to send and where each one goes in the JSON. Use <code>address.city</code> for a field inside another, and <code>items[0].sku</code> for a list.</p>
+      <div class="error" id="mapError" role="alert" hidden></div>
+      <div class="maphead" id="mapHead" hidden><span>Value from</span><span>JSON field</span></div>
+      <ul class="map" id="map"></ul>
+      <div class="bar" id="mapButtons"><button id="mapColumns">Map columns</button><button id="addField">Add field</button></div>
+      <p class="faint" id="unused" style="margin-top:10px" hidden></p>
+    </section>
+    <section>
+      <div class="bar between">
+        <h2 style="margin:0"><label for="template">Template</label></h2>
+        <div class="bar">
+          <label class="pick">Open file<input type="file" id="templateFile" accept=".yaml,.yml,text/yaml"></label>
+          <button id="saveTemplate">Save a copy</button>
+        </div>
+      </div>
+      <textarea id="template" spellcheck="false" autocapitalize="off" aria-describedby="templateHelp"></textarea>
+      <div class="hold" id="curlNote" role="status" hidden><p id="noteText"></p><button id="noteMap">Map columns</button></div>
+      <div id="columns" hidden>
+        <div class="chips" id="chips"></div>
+      </div>
+      <p class="faint" id="templateHelp" style="margin-top:8px">You can paste a curl or JSON example from API docs here. This is the same request as text, for headers, auth and saving. It stays in step with the fields above. Write <code>{{column}}</code> for a CSV value and <code>${NAME}</code> for a secret.
+        If the API uses Basic auth, <button class="link" id="addAuth">add a Basic auth section</button>.</p>
+    </section>
+    <section>
+      <h2>Duplicates</h2>
+      <label class="tick" style="margin:0"><input type="checkbox" id="dedupe"> Skip duplicate rows</label>
+      <div id="dedupeOptions" class="nested" hidden>
+        <p style="margin-bottom:4px">Rows are duplicates when they have the same</p>
+        <label class="tick"><input type="radio" name="match" id="matchRequest" checked> finished request</label>
+        <label class="tick"><input type="radio" name="match" id="matchColumns"> values in these columns</label>
+        <div class="picks" id="matchList" role="group" aria-label="Columns to find duplicates by" hidden></div>
+        <label class="tick" style="margin-top:10px"><input type="checkbox" id="ignoreCase"> Ignore upper and lower case</label>
+        <label class="tick"><input type="checkbox" id="acrossFiles"> Also skip rows already sent from another file in the queue</label>
+        <p class="faint">The first row is sent and the rest are skipped. Files are compared only if they use the same request and the same choices here. Clearing a file from the queue forgets its rows.</p>
+      </div>
+    </section>
+    <section id="secrets" hidden>
+      <h2>Secrets</h2>
+      <p class="faint">These aren't set in the terminal that started rowcall. Values entered here are kept in memory and never saved.</p>
+      <div id="secretFields"></div>
+    </section>
+    <section>
+      <h2>Pace</h2>
+      <div class="rate"><label for="rate">At most</label><input type="number" id="rate" min="0" step="any" value="5" aria-describedby="rateHelp"><select id="rateUnit" aria-label="Pace unit"><option value="1">per second</option><option value="60">per minute</option><option value="3600">per hour</option></select></div>
+      <p class="faint" id="rateHelp">Use the API's published limit if it has one. 0 means no limit.</p>
+      <label class="tick"><input type="checkbox" id="slow_down" checked> Slow down if the API says there are too many requests</label>
+      <details>
+        <summary>Retries and timeouts</summary>
+        <div class="pace">
+          <label class="field">Retries per row<input type="number" id="retries" min="0" step="1" value="3"></label>
+          <label class="field">Response timeout (seconds)<input type="number" id="timeout" min="1" step="any" value="30"></label>
+          <label class="field">Longest retry wait (seconds)<input type="number" id="max_wait" min="0" step="any" value="60"></label>
+        </div>
+        <p class="faint">Rows are retried only when that can't do something twice. "Too many requests" gets up to 8 retries, since nothing was done.</p>
+      </details>
+    </section>
+    <div class="check"><button class="main" id="checkButton">Check rows</button></div>
+    </fieldset>
+  </div>
+
+  <div class="roll">
+    <div id="queueArea" hidden>
+      <div class="bar between"><h2 style="margin:0">Queue</h2><div class="bar"><button id="clearDone">Clear finished</button><button id="stopButton">Stop</button></div></div>
+      <div class="hold" id="hold" role="status" hidden><p id="holdText"></p><button id="continue">Continue with the next file</button></div>
+      <ul class="queue" id="queue"></ul>
+    </div>
+    <button id="back" class="link" hidden>Back to the checked files</button>
+    <p class="count" id="headline" aria-live="polite">No rows checked yet</p>
+    <p id="subline" class="faint">Add a CSV, set up the request, then check the rows. Checking sends nothing.</p>
+    <div class="error" id="mainError" role="alert" hidden></div>
+    <div id="marks" class="marks" aria-hidden="true" hidden></div>
+    <div id="key" class="key" hidden></div>
+
+    <section id="fileArea" hidden><label for="fileSwitch">Showing</label> <select id="fileSwitch" style="width:auto;max-width:100%"></select></section>
+
+    <section id="sendArea" hidden>
+      <label class="tick" id="skipLabel"><input type="checkbox" id="skip"><span id="skipText"></span></label>
+      <button class="main" id="sendButton"></button>
+    </section>
+
+    <section id="runArea" hidden>
+      <p id="paceNow" style="margin:0 0 6px"></p>
+      <p id="retrying" class="faint"></p>
+      <div class="rate"><label for="newRate">Change to</label><input type="number" id="newRate" min="0" step="any"><select id="newRateUnit" aria-label="New pace unit"><option value="1">per second</option><option value="60">per minute</option><option value="3600">per hour</option></select><button id="setRate">Change pace</button></div>
+    </section>
+
+    <section id="resultArea" hidden>
+      <h2>Results file</h2>
+      <p class="path" id="path"></p>
+      <div class="bar"><button class="main" id="download">Download results</button></div>
+    </section>
+
+    <section id="problemArea" hidden>
+      <h2>Rows with problems</h2>
+      <div class="scroll" tabindex="0" role="region" aria-label="Rows with problems"><table class="list"><tbody id="problems"></tbody></table></div>
+    </section>
+
+    <section id="repeatArea" hidden>
+      <h2>Duplicate rows</h2>
+      <p class="faint" id="repeatText"></p>
+      <div class="scroll" tabindex="0" role="region" aria-label="Duplicate rows"><table class="list"><tbody id="repeats"></tbody></table></div>
+    </section>
+
+    <section id="rowArea" hidden>
+      <div class="bar between">
+        <h2 style="margin:0" id="rowTitle">Rows</h2>
+        <label><input type="checkbox" id="onlyBad"> Only rows that didn't succeed</label>
+      </div>
+      <div class="scroll" tabindex="0" role="region" aria-label="Rows sent">
+        <table class="list"><thead><tr><th>Line</th><th>Result</th><th>Details</th></tr></thead><tbody id="rows"></tbody></table>
+      </div>
+      <p class="faint" id="rowNote" hidden></p>
+    </section>
+
+    <section id="previewArea" hidden>
+      <div class="bar between">
+        <h2 style="margin:0" id="previewTitle"></h2>
+        <div class="bar"><button id="prev">Previous</button><button id="next">Next</button></div>
+      </div>
+      <pre id="preview" tabindex="0"></pre>
+    </section>
+  </div>
+</main>
+
+<dialog id="confirm" aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle"></h2>
+  <p id="confirmText"></p>
+  <div class="bar"><button class="main" id="confirmSend"></button><button id="confirmCancel" autofocus>Cancel</button></div>
+</dialog>
+
+<dialog id="mapper" aria-labelledby="mapperTitle">
+  <form method="dialog" id="mapperForm">
+    <h2 id="mapperTitle">Map columns</h2>
+    <p id="mapperText"></p>
+    <ul class="mapper" id="mapperRows"></ul>
+    <div class="error" id="mapperError" role="alert" hidden></div>
+    <div class="bar"><button class="main" id="mapperYes">Use these</button><button type="button" id="mapperNo">Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="ask" aria-labelledby="askTitle">
+  <form method="dialog" id="askForm">
+    <h2 id="askTitle"></h2>
+    <p id="askText"></p>
+    <input type="text" id="askInput" aria-labelledby="askTitle" maxlength="80" autocomplete="off">
+    <div class="bar"><button class="main" id="askYes" value="yes"></button><button value="" type="button" id="askNo">Cancel</button></div>
+  </form>
+</dialog>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const key = location.hash.slice(1);
+const SHOWN = 200;
+const LABELS = {
+  ready: "Ready", problem: "With problems", repeat: "Duplicate", sent_ok: "Succeeded", sent_failed: "Failed",
+  skipped: "Skipped", interrupted: "Interrupted", not_sent: "Not sent", waiting: "Waiting",
+};
+const BAD_FIRST = ["interrupted", "sent_failed", "problem", "skipped", "not_sent", "repeat", "ready", "waiting", "sent_ok"];
+
+let files = [];        // chosen CSVs: {id, name, data, header, columns, sample, rows, error}
+let checks = [];       // what the last check found for each file, or empty if the inputs changed since
+let check = null;      // the one being shown
+let page = 0;          // which preview is showing
+let version = 0;       // goes up with every input change, so a slow check can't overwrite newer inputs
+let columns = [];      // column names in the first usable file
+let sample = [];       // its first few rows
+let fields = [];       // the JSON fields being shown
+let syncing = null;    // the last update between fields and text, so a check can wait for it
+let syncs = 0;
+let states = [];       // one status per CSV row
+let queue = [];        // files waiting, sending and sent
+let hold = "";         // why waiting files aren't starting
+let viewing = null;    // id of the queued file being shown, or null for the setup side
+let following = false; // move on to the next file when the one shown is finished
+let run = null;        // the queued file being shown
+let finished = [];     // its rows so far, in order
+let setups = {};       // saved setups by name
+let loaded = "";       // name of the one in use
+let savedAs = "";      // what it looked like when loaded or saved, to notice changes
+
+$("template").placeholder = `method: POST
+url: https://api.example.com/users/{{user_id}}
+headers:
+  Authorization: Bearer \${API_TOKEN}
+body:
+  email: "{{email}}"`;
+
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+const target = x => x.host_count === 1 ? x.hosts[0] : `${x.host_count} different hosts (${x.hosts.join(", ")}${x.host_count > x.hosts.length ? ", ..." : ""})`;
+function el(tag, text, cls) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
+function showError(id, message) { $(id).textContent = message || ""; $(id).hidden = !message; }
+function headline(big, small) {
+  if ($("headline").textContent !== big) $("headline").textContent = big;
+  $("subline").textContent = small || "";
+}
+
+async function call(path, body) {
+  let response;
+  try {
+    response = await fetch(path, {
+      method: body ? "POST" : "GET",
+      headers: { "X-Rowcall-Key": key, ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body && JSON.stringify(body),
+    });
+  } catch {
+    const lost = new Error("rowcall isn't answering. If it was closed in the terminal, start it again with: rowcall ui");
+    lost.lost = true;
+    throw lost;
+  }
+  if (path.startsWith("/api/results") && response.ok) return response.blob();
+  const reply = await response.json();
+  if (!response.ok) throw new Error(reply.error);
+  return reply;
+}
+
+/* Inputs */
+function readFile(file, how) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+    reader[how](file);
+  });
+}
+function changed() {
+  version++;
+  noteSetup();
+  if (!checks.length) return;
+  checks = []; check = null;
+  $("back").hidden = true;
+  if (viewing) return;
+  clearRight();
+  headline("Inputs changed", "Check the rows again before sending.");
+}
+let fileCount = 0;
+async function addFiles(list) {
+  for (const file of list) {
+    const item = { id: ++fileCount, name: file.name, data: "", header: null, columns: [], sample: [], rows: 0, error: "" };
+    files.push(item);
+    try { item.data = (await readFile(file, "readAsDataURL")).split(",")[1] || ""; }
+    catch (error) { item.error = error.message; item.header = $("header").checked; }
+  }
+  await loadFiles();
+}
+async function loadFiles() {
+  changed();
+  drawFiles();
+  const header = $("header").checked;
+  for (const item of [...files]) {
+    if (item.header === header) continue;
+    const reply = await call("/api/columns", { csv: item.data, header }).catch(error => ({ error: error.message }));
+    if ($("header").checked !== header) return; // changed meanwhile: a newer call is loading them
+    Object.assign(item, { columns: [], sample: [], rows: 0, error: "" }, reply, { header });
+  }
+  const first = files.find(f => !f.error && f.header !== null);
+  // Keep the last columns when the list is empty, so a setup can still be edited after sending.
+  if (first || files.length) { columns = first ? first.columns : []; sample = first ? first.sample : []; }
+  drawFiles();
+  drawColumns();
+}
+function drawFiles() {
+  $("files").replaceChildren(...files.map(item => {
+    const row = el("li"), remove = el("button", "Remove");
+    remove.setAttribute("aria-label", `Remove ${item.name}`);
+    remove.onclick = () => { files = files.filter(f => f !== item); loadFiles(); };
+    row.append(el("span", item.name, "name"), item.error ? el("span", item.error, "bad") : el("span", item.header === null ? "Reading" : plural(item.rows, "row"), "faint"), remove);
+    return row;
+  }));
+}
+function drawColumns() {
+  const shown = files.find(f => !f.error);
+  $("sample").hidden = $("headerHint").hidden = !shown;
+  $("sampleTitle").hidden = !shown || files.length < 2;
+  if (shown) { showSample(); $("sampleTitle").textContent = `First rows of ${shown.name}`; }
+  drawMatchList();
+  $("chips").replaceChildren(...columns.map(name => {
+    const chip = el("button", name);
+    chip.title = `Insert {{${name}}} into the template`;
+    chip.onclick = () => {
+      const box = $("template");
+      box.focus();
+      box.setRangeText(`{{${name}}}`, box.selectionStart, box.selectionEnd, "end");
+      textEdited();
+    };
+    return chip;
+  }));
+  $("columns").hidden = !columns.length;
+  drawFields();
+}
+async function useTemplate(file) {
+  if (!file) return;
+  try { $("template").value = await readFile(file, "readAsText"); showError("mainError"); textEdited(); }
+  catch (error) { showError("mainError", error.message); }
+}
+$("csvFile").onchange = e => { const list = [...e.target.files]; e.target.value = ""; addFiles(list); };
+$("templateFile").onchange = e => { useTemplate(e.target.files[0]); e.target.value = ""; };
+$("template").oninput = e => textEdited(e.inputType === "insertFromPaste" ? 0 : 300);
+$("header").onchange = loadFiles;
+
+/* Duplicates */
+let matchOn = []; // chosen columns, including any that aren't in the current CSV
+function drawMatchList() {
+  const missing = columns.length ? matchOn.filter(name => !columns.includes(name)) : matchOn;
+  $("matchList").replaceChildren(...[...columns, ...missing].map(name => {
+    const label = el("label"), box = el("input");
+    box.type = "checkbox"; box.checked = matchOn.includes(name);
+    box.onchange = () => { matchOn = box.checked ? [...matchOn, name] : matchOn.filter(n => n !== name); changed(); };
+    label.append(box, columns.length && missing.includes(name) ? `${name} (not in the CSV)` : name);
+    return label;
+  }));
+}
+function duplicates() {
+  return { skip: $("dedupe").checked, columns: $("matchColumns").checked ? matchOn : null, ignore_case: $("ignoreCase").checked, across_files: $("acrossFiles").checked };
+}
+function drawDuplicates() {
+  $("dedupeOptions").hidden = !$("dedupe").checked;
+  $("matchList").hidden = !$("matchColumns").checked;
+}
+$("dedupe").onchange = $("matchRequest").onchange = $("matchColumns").onchange = $("ignoreCase").onchange = $("acrossFiles").onchange = () => { drawDuplicates(); changed(); };
+
+/* Saved setups */
+const PACE = ["rate", "rateUnit", "retries", "timeout", "max_wait"];
+function currentSetup() {
+  return {
+    template: $("template").value, header: $("header").checked, duplicates: duplicates(),
+    pace: { ...Object.fromEntries(PACE.map(id => [id, $(id).value])), slow_down: $("slow_down").checked },
+  };
+}
+function noteSetup() {
+  const dirty = JSON.stringify(currentSetup()) !== savedAs;
+  $("saveSetup").disabled = !!loaded && !dirty;
+  $("deleteSetup").disabled = !loaded;
+  $("setupNote").textContent = loaded ? (dirty ? `Unsaved changes to ${loaded}.` : "Saved. CSV files and values under Secrets are never part of a setup.")
+    : "Save the request, duplicates and pace under a name to use again. CSV files and values under Secrets aren't saved.";
+  return dirty;
+}
+function drawSetups() {
+  const option = (value, text) => { const o = el("option", text); o.value = value; return o; };
+  $("setup").replaceChildren(option("", "New setup"), ...Object.keys(setups).map(name => option(name, name)));
+  $("setup").value = loaded;
+  noteSetup();
+}
+const EMPTY = { template: "", header: true, duplicates: {}, pace: {} };
+async function useSetup(name) {
+  const setup = { ...EMPTY, ...(setups[name] || {}) }, pace = setup.pace, same = setup.duplicates;
+  $("template").value = setup.template;
+  $("header").checked = setup.header;
+  $("dedupe").checked = !!same.skip;
+  $("matchColumns").checked = Array.isArray(same.columns); $("matchRequest").checked = !Array.isArray(same.columns);
+  matchOn = Array.isArray(same.columns) ? [...same.columns] : [];
+  $("ignoreCase").checked = !!same.ignore_case;
+  $("acrossFiles").checked = !!same.across_files;
+  for (const id of PACE) $(id).value = pace[id] ?? $(id).defaultValue ?? "1";
+  $("slow_down").checked = pace.slow_down !== false;
+  loaded = name;
+  drawDuplicates();
+  textEdited();
+  await syncing;
+  await loadFiles();
+  savedAs = name ? JSON.stringify(currentSetup()) : "";
+  drawSetups();
+}
+function ask(title, text, yes, value) {
+  $("askTitle").textContent = title; $("askText").textContent = text; $("askYes").textContent = yes;
+  $("askInput").hidden = value === undefined; $("askInput").value = value ?? "";
+  $("ask").returnValue = "";
+  $("ask").showModal();
+  (value === undefined ? $("askNo") : $("askInput")).focus();
+  return new Promise(done => { $("ask").onclose = () => done($("ask").returnValue !== "yes" ? null : value === undefined ? true : $("askInput").value.trim()); });
+}
+$("askNo").onclick = () => $("ask").close("");
+async function storeSetup(name) {
+  showError("setupError");
+  if (reading) { await textRead(); await new Promise(r => setTimeout(r)); }
+  const wrong = await syncing; // the text must match the fields before it is saved
+  if (wrong) return showError("setupError", wrong);
+  try {
+    const setup = currentSetup(), reply = await call("/api/setups/save", { name, setup });
+    setups = reply.setups; loaded = reply.name; savedAs = JSON.stringify(setup);
+    drawSetups();
+  } catch (error) { showError("setupError", error.message); }
+}
+$("saveSetupAs").onclick = async () => {
+  const name = await ask("Save this setup as", "", "Save", loaded);
+  if (name === null) return;
+  if (name !== loaded && setups[name] && !await ask(`Replace ${name}?`, "A setup with this name already exists.", "Replace")) return;
+  storeSetup(name);
+};
+$("saveSetup").onclick = () => loaded ? storeSetup(loaded) : $("saveSetupAs").onclick();
+$("deleteSetup").onclick = async () => {
+  if (!await ask(`Delete ${loaded}?`, "What's on the page now stays as it is.", "Delete")) return;
+  try { setups = (await call("/api/setups/delete", { name: loaded })).setups; loaded = ""; savedAs = ""; showError("setupError"); drawSetups(); }
+  catch (error) { showError("setupError", error.message); }
+};
+$("setup").onchange = async () => {
+  const name = $("setup").value;
+  const unsaved = loaded ? noteSetup() : !!$("template").value.trim();
+  if (unsaved && !await ask("Leave without saving?", loaded ? `Your changes to ${loaded} will be lost.` : "The request on the page hasn't been saved.", "Leave")) { $("setup").value = loaded; return; }
+  showError("setupError");
+  await useSetup(name);
+};
+for (const id of [...PACE, "slow_down"]) $(id).addEventListener("input", noteSetup);
+
+function showSample() {
+  const table = el("table"), head = el("tr");
+  head.append(...columns.map(name => el("th", name)));
+  table.append(head, ...sample.map(row => { const tr = el("tr"); tr.append(...row.map(v => el("td", v))); return tr; }));
+  $("sample").replaceChildren(table);
+  $("sample").hidden = false;
+  $("headerHint").hidden = !$("header").checked || !columns.some(name => name.includes("@") || /^[\d.,+-]+$/.test(name));
+}
+
+const isCurl = text => /^\s*(\$\s+)?curl(\.exe)?\s/i.test(text);
+// A bare JSON example. A template can also be written as {url: ...}, so leave those alone.
+const isJson = text => /^\s*[{[]\s*["{[]/.test(text) && !/^\s*\{[^{}]*"?url"?\s*:/.test(text);
+let lastTemplate = ""; // what was in the box before an example was pasted over it
+$("url").addEventListener("paste", e => {
+  const text = e.clipboardData.getData("text");
+  if (!isCurl(text)) return;
+  e.preventDefault();
+  $("url").blur(); // so the converted URL can be filled in
+  $("template").value = text;
+  textEdited();
+});
+
+/* Fields and template text. The text is what gets checked and sent; the fields are a view of it. */
+let reading = null; // set while the text is being read, when the fields on the page are out of date
+const textRead = async () => { while (reading) await reading; };
+function textEdited(delay = 0) {
+  changed();
+  const mine = ++syncs;
+  const now = syncing = reading = (async () => {
+    if (delay) await new Promise(r => setTimeout(r, delay));
+    if (mine !== syncs) return syncing;
+    try {
+      $("curlNote").hidden = true;
+      const text = $("template").value;
+      if (isCurl(text) || isJson(text)) {
+        const made = await call("/api/example", { example: text, before: lastTemplate, method: $("method").value, url: $("url").value.trim() });
+        if (mine !== syncs) return syncing;
+        $("template").value = made.template;
+        $("noteText").textContent = [isCurl(text) ? "Converted from curl." : "Used this JSON as the body.", ...made.todo,
+          "Next, map your columns to its fields. Anything you don't map is the same for every row."].join(" ");
+        $("curlNote").hidden = false;
+      }
+      const reply = await call("/api/fields", { template: $("template").value });
+      if (mine !== syncs) return syncing;
+      lastTemplate = $("template").value;
+      fields = reply.fields;
+      if (document.activeElement !== $("url")) $("url").value = reply.url;
+      $("method").value = reply.method;
+      mapReason(reply.reason);
+    } catch (error) {
+      if (mine !== syncs) return syncing;
+      fields = [];
+      mapReason(isCurl($("template").value) || isJson($("template").value) ? error.message : `Fix the template text to edit fields here: ${error.message}`);
+    }
+    drawFields();
+    return "";
+  })();
+  now.finally(() => { if (reading === now) reading = null; });
+}
+function mapReason(reason) {
+  mapLocked = !!reason;
+  showError("mapError", reason);
+  $("mapHelp").hidden = $("mapButtons").hidden = mapLocked;
+}
+let mapLocked = false;
+function fieldsEdited(withFields = true) {
+  if (reading) return textRead().then(() => fieldsEdited(withFields)); // the text is newer, so it wins
+  changed();
+  const mine = ++syncs;
+  syncing = (async () => {
+    await new Promise(r => setTimeout(r, 120));
+    if (mine !== syncs) return syncing;
+    try {
+      const reply = await call("/api/template", {
+        template: $("template").value, method: $("method").value, url: $("url").value.trim(), fields: mapLocked || !withFields ? null : fields,
+      });
+      if (mine !== syncs) return syncing;
+      $("template").value = lastTemplate = reply.template;
+      noteSetup();
+      drawUnused();
+      if (!mapLocked) showError("mapError");
+      return "";
+    } catch (error) {
+      if (mine !== syncs) return syncing;
+      if (!mapLocked) showError("mapError", error.message);
+      return error.message; // the text no longer matches the fields, so a check must not go ahead
+    }
+  })();
+}
+for (const [id, event] of [["method", "change"], ["url", "input"]]) $(id).addEventListener(event, async () => {
+  const chosen = $(id).value;
+  if (reading) { await textRead(); $(id).value = chosen; }
+  fieldsEdited();
+});
+
+const FIXED = "\u0000fixed"; // can't be a column name
+function drawFields() {
+  $("mapHead").hidden = !fields.length;
+  $("map").replaceChildren(...fields.map((field, i) => {
+    const row = el("li");
+    const from = el("select"), path = el("input"), remove = el("button", "\u00d7", "remove");
+    const option = (value, text) => { const o = el("option", text); o.value = value; return o; };
+    from.append(...columns.map(name => option(name, name)));
+    if (field.column && !columns.includes(field.column)) from.append(option(field.column, columns.length ? `${field.column} (not in the CSV)` : field.column));
+    from.append(option(FIXED, "Same for every row"));
+    from.value = field.column ?? FIXED;
+    from.setAttribute("aria-label", `Value for field ${i + 1}`);
+    from.onchange = () => {
+      const old = field.column;
+      field.column = from.value === FIXED ? null : from.value;
+      if (field.column === null) field.optional = false;
+      if (!field.path || field.path === jsonName(old)) field.path = jsonName(field.column);
+      drawFields(); fieldsEdited();
+      $("map").children[i].querySelector(field.column === null ? ".fixed" : "select").focus();
+    };
+    path.type = "text"; path.className = "path"; path.value = field.path; path.spellcheck = false; path.autocapitalize = "off";
+    path.setAttribute("aria-label", `JSON field ${i + 1}`);
+    path.oninput = () => { field.path = path.value; fieldsEdited(); };
+    remove.setAttribute("aria-label", `Remove ${field.path || "field"}`);
+    remove.onclick = () => { fields.splice(i, 1); drawFields(); fieldsEdited(); ($("map").children[Math.min(i, fields.length - 1)]?.querySelector("select") || $("addField")).focus(); };
+    row.append(from, path, remove);
+    if (field.column === null) {
+      const value = el("input", null, "fixed");
+      value.type = "text"; value.value = field.value; value.placeholder = "Value to send for every row";
+      value.setAttribute("aria-label", `Fixed value for field ${i + 1}`);
+      value.oninput = () => { field.value = value.value; fieldsEdited(); };
+      row.append(value);
+    }
+    const kind = el("select");
+    kind.append(option("", "Send as text"), option("number", "Send as a number"), option("true/false", "Send as true or false"));
+    kind.value = field.kind;
+    kind.setAttribute("aria-label", `Type for field ${i + 1}`);
+    kind.onchange = () => { field.kind = kind.value; fieldsEdited(); };
+    row.append(kind);
+    if (field.column !== null) {
+      const optional = el("label"), box = el("input");
+      box.type = "checkbox"; box.checked = field.optional;
+      box.onchange = () => { field.optional = box.checked; fieldsEdited(); };
+      optional.append(box, "Leave out if empty");
+      row.append(optional);
+    }
+    return row;
+  }));
+  drawUnused();
+}
+function unusedColumns() {
+  const text = $("template").value;
+  const used = new Set(fields.map(f => f.column));
+  return columns.filter(name => !used.has(name) && !text.includes(`{{${name}}}`));
+}
+function drawUnused() {
+  const left = unusedColumns();
+  $("unused").hidden = !left.length || mapLocked;
+  $("unused").textContent = `Columns not used: ${left.join(", ")}`;
+}
+const jsonName = column => (column || "").replace(/[.\[\]]+/g, "_");
+function newField(column) {
+  const base = jsonName(column);
+  let path = base;
+  for (let n = 2; base && fields.some(f => f.path === path); n++) path = `${base}_${n}`;
+  return { path, column, value: "", kind: "", optional: false };
+}
+$("addField").onclick = async () => {
+  await textRead();
+  const used = new Set(fields.map(f => f.column));
+  fields.push(newField(columns.find(name => !used.has(name)) ?? columns[0] ?? null));
+  drawFields(); fieldsEdited();
+  $("map").lastChild.querySelector("select").focus();
+};
+/* Map columns: choose where each unused column goes, starting from the fields already there. */
+const plain = text => String(text).toLowerCase().replace(/[^a-z0-9]/g, "");
+const lastPart = path => path.split(/[.[\]]+/).filter(Boolean).pop() || "";
+const looksLikeEmail = text => /\S@\S|email\s*protected/i.test(text);
+// Parts of the URL that docs leave to fill in: {id}, <id>, :id, list_id
+function urlParts() {
+  const path = $("url").value.replace(/^https?:\/\/[^/]*/i, "").split(/[?#]/)[0];
+  return [...new Set(path.split("/").filter(p => /^(\{[^{}]+\}|<[^<>]+>|:[a-z_]\w*|([a-z]\w*_)?id)$/i.test(p)))];
+}
+// APIs often take a pair such as identifier_key: "email" and identifier_value: the address itself.
+function valueFields() {
+  return fields.flatMap(field => {
+    const found = field.column === null && field.path.match(/^(.*?)(key|type)$/i);
+    if (!found) return [];
+    const path = found[1] + (found[2][0] === found[2][0].toUpperCase() ? "Value" : "value");
+    return [{ names: field.value, path, at: fields.findIndex(f => f.path === path) }];
+  });
+}
+function guess(column, taken) {
+  const free = choice => !taken.has(choice), name = plain(column);
+  const fixed = fields.map((f, i) => ({ ...f, choice: `field:${i}` })).filter(f => f.column === null && free(f.choice));
+  const seen = sample.map(row => row[columns.indexOf(column)]).find(v => v?.trim()) || "";
+  const pair = valueFields().find(p => plain(p.names) === name);
+  const choices = [
+    fixed.find(f => plain(f.path) === name || plain(lastPart(f.path)) === name)?.choice,
+    pair && (pair.at < 0 ? `new:${pair.path}` : fields[pair.at].column === null ? `field:${pair.at}` : null),
+    urlParts().filter(p => plain(p) === name).map(p => `url:${p}`)[0],
+    looksLikeEmail(seen) && fixed.find(f => looksLikeEmail(f.value))?.choice,
+  ];
+  return choices.find(c => c && free(c)) || (fields.length ? "" : "new:");
+}
+async function openMapper() {
+  await textRead();
+  const list = unusedColumns(), taken = new Set();
+  showError("mapperError");
+  $("mapperText").textContent = !columns.length ? "Add a CSV first, then map its columns." : !list.length ? "Every column is already used."
+    : fields.length ? "Send each column to a field that's already in the request, or add a new field." : "Each column gets its own JSON field. Change the names to what the API expects.";
+  $("mapperYes").hidden = !list.length;
+  $("mapperRows").replaceChildren(...list.map(column => {
+    const row = el("li"), about = el("div"), to = el("select"), name = el("input");
+    const option = (value, text, group = to) => { const o = el("option", text); o.value = value; group.append(o); };
+    const group = label => { const g = el("optgroup"); g.label = label; return g; };
+    const seen = sample.map(r => r[columns.indexOf(column)]).find(v => v?.trim());
+    about.append(el("b", column), el("small", seen ? `such as ${seen}` : "empty in the first rows"));
+    option("", "Don't send");
+    if (fields.length) {
+      const here = group("Fields in the request");
+      fields.forEach((f, i) => option(`field:${i}`, `${f.path} (now ${f.column === null ? f.value || "empty" : `from ${f.column}`})`, here));
+      to.append(here);
+    }
+    const parts = urlParts();
+    if (parts.length) { const url = group("In the URL"); for (const p of parts) option(`url:${p}`, `${p} in the URL`, url); to.append(url); }
+    const fresh = group("New field");
+    for (const p of valueFields()) if (p.at < 0) option(`new:${p.path}`, `${p.path} (new field)`, fresh);
+    option("new:", "New field, named below", fresh);
+    to.append(fresh);
+    to.value = guess(column, taken);
+    if (to.value && to.value !== "new:") taken.add(to.value);
+    to.setAttribute("aria-label", `Where ${column} goes`);
+    name.type = "text"; name.className = "path"; name.value = jsonName(column); name.spellcheck = false; name.autocapitalize = "off";
+    name.setAttribute("aria-label", `JSON field name for ${column}`);
+    name.hidden = to.value !== "new:";
+    to.onchange = () => { name.hidden = to.value !== "new:"; if (!name.hidden) name.focus(); };
+    row.dataset.column = column;
+    row.append(about, to, name);
+    return row;
+  }));
+  $("mapper").showModal();
+}
+$("mapColumns").onclick = $("noteMap").onclick = openMapper;
+$("mapperNo").onclick = () => $("mapper").close();
+$("mapperForm").onsubmit = e => {
+  e.preventDefault();
+  const picks = [...$("mapperRows").children].map(row => {
+    const choice = row.querySelector("select").value;
+    return { column: row.dataset.column, choice: choice === "new:" ? `new:${row.querySelector("input").value.trim()}` : choice };
+  }).filter(p => p.choice);
+  const used = new Set();
+  for (const { column, choice } of picks) {
+    const where = choice.slice(choice.indexOf(":") + 1);
+    if (choice === "new:") return showError("mapperError", `Give the new field for ${column} a name.`);
+    if (used.has(choice)) return showError("mapperError", `Two columns can't go to the same place. Check ${choice.startsWith("field:") ? fields[where].path : where}.`);
+    if (choice.startsWith("new:") && fields.some(f => f.path === where)) return showError("mapperError", `${where} is already in the request. Choose it from the list for ${column}.`);
+    used.add(choice);
+  }
+  for (const { column, choice } of picks) {
+    const where = choice.slice(choice.indexOf(":") + 1);
+    if (choice.startsWith("field:")) Object.assign(fields[where], { column, value: "" });
+    else if (choice.startsWith("url:")) $("url").value = $("url").value.split("/").map(p => p === where ? `{{${column}}}` : p.split(/[?#]/)[0] === where ? `{{${column}}}${p.slice(where.length)}` : p).join("/");
+    else fields.push({ ...newField(column), path: where });
+  }
+  $("mapper").close();
+  if (picks.length) { drawFields(); fieldsEdited(); }
+};
+for (const [id, use] of [["csvDrop", addFiles], ["template", list => useTemplate(list[0])]]) {
+  const box = $(id);
+  box.ondragover = e => { e.preventDefault(); box.classList.add("over"); };
+  box.ondragleave = () => box.classList.remove("over");
+  box.ondrop = e => {
+    box.classList.remove("over");
+    if (e.dataTransfer.files.length) { e.preventDefault(); use([...e.dataTransfer.files]); }
+  };
+}
+// A file dropped anywhere else would make the browser leave this page.
+window.addEventListener("dragover", e => e.preventDefault());
+window.addEventListener("drop", e => e.preventDefault());
+
+function save(blob, name) {
+  const a = el("a"); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+$("addAuth").onclick = async () => {
+  await textRead();
+  const box = $("template"), before = box.value, auth = "auth:\n  basic:\n    username: ${API_KEY}\n    password: \"\"\n";
+  if (!/^auth:/m.test(box.value)) box.value = box.value.trim() ? box.value.trimEnd() + "\n" + auth : `method: ${$("method").value}\nurl: ""\n` + auth;
+  if (box.value !== before) textEdited();
+  const at = box.value.search(/^auth:/m);
+  const name = box.value.indexOf("API_KEY", at);
+  box.focus();
+  if (name >= 0) box.setSelectionRange(name, name + 7); else box.setSelectionRange(at, at);
+};
+$("saveTemplate").onclick = () => save(new Blob([$("template").value], { type: "text/yaml" }), "template.yaml");
+
+function showSecrets(names) {
+  $("secrets").hidden = !names.length;
+  const old = secretValues();
+  $("secretFields").replaceChildren(...names.map(name => {
+    const label = el("label", name, "field"), input = el("input");
+    input.type = "password"; input.autocomplete = "off"; input.dataset.name = name; input.value = old[name] || "";
+    input.oninput = changed;
+    label.append(input);
+    return label;
+  }));
+}
+const secretValues = () => Object.fromEntries([...$("secretFields").querySelectorAll("input")].map(i => [i.dataset.name, i.value]));
+
+/* The roll */
+function clearRight() {
+  run = null; finished = []; states = [];
+  for (const id of ["fileArea", "marks", "key", "sendArea", "runArea", "resultArea", "problemArea", "repeatArea", "rowArea", "previewArea"]) $(id).hidden = true;
+  showError("mainError");
+}
+function drawMarks() {
+  // Up to 600 marks. Beyond that each mark stands for several rows and shows the worst of them.
+  const each = Math.max(1, Math.ceil(states.length / 600));
+  const many = Math.ceil(states.length / each);
+  const box = $("marks");
+  if (box.childElementCount !== many) box.replaceChildren(...Array.from({ length: many }, () => el("i")));
+  box.style.setProperty("--mark", many > 200 ? "9px" : many > 60 ? "14px" : "22px");
+  const counts = {};
+  for (let m = 0; m < many; m++) {
+    let worst = "sent_ok";
+    for (let i = m * each; i < Math.min(states.length, (m + 1) * each); i++) {
+      counts[states[i]] = (counts[states[i]] || 0) + 1;
+      if (BAD_FIRST.indexOf(states[i]) < BAD_FIRST.indexOf(worst)) worst = states[i];
+    }
+    if (box.children[m].className !== worst) box.children[m].className = worst;
+  }
+  $("key").replaceChildren(...["ready", "repeat", "waiting", "sent_ok", "sent_failed", "problem", "skipped", "interrupted", "not_sent"]
+    .filter(s => counts[s]).map(s => {
+      const item = el("span"), swatch = el("i", null, s);
+      item.append(swatch, `${counts[s].toLocaleString()} ${LABELS[s].toLowerCase()}`);
+      return item;
+    }));
+  if (each > 1) $("key").append(el("span", `Each mark is ${each} rows`, "faint"));
+  box.hidden = $("key").hidden = false;
+  return counts;
+}
+
+/* Check */
+$("checkButton").onclick = async () => {
+  checks = []; check = null; viewing = null; following = false;
+  $("back").hidden = true;
+  clearRight(); drawQueue();
+  if (!files.length) return headline("Add a CSV first", "");
+  // Let anything clicked just before this, while the text was still being read, take effect first.
+  if (reading) { await textRead(); await new Promise(r => setTimeout(r)); }
+  const mine = version;
+  $("checkButton").disabled = true;
+  headline("Checking rows", "Checking sends nothing.");
+  const stop = message => { if (viewing) return; headline("Rows can't be checked yet", ""); showError("mainError", message); };
+  try {
+    const wrong = await syncing;
+    if (wrong) return stop(wrong);
+    if (!$("template").value.trim()) { headline("Add the request URL first", ""); return $("url").focus(); }
+    const unread = files.filter(f => f.error);
+    if (unread.length) return stop(`Fix or remove: ${unread.map(f => f.name).join(", ")}`);
+    const found = [], says = [];
+    let missing = [];
+    for (const item of files) {
+      let reply;
+      try {
+        reply = await call("/api/check", { csv: item.data, csv_name: item.name, header: item.header, duplicates: duplicates(), template: $("template").value, secrets: secretValues(), keep: found.length > 0 });
+      } catch (error) {
+        if (error.lost) throw error;
+        throw new Error(files.length > 1 ? `${item.name}: ${error.message}` : error.message);
+      }
+      if (mine !== version) { if (!viewing) headline("Inputs changed", "Check the rows again before sending."); return; }
+      if (!found.length) showSecrets(reply.secrets_needed);
+      missing = reply.secrets_missing;
+      if (reply.missing_columns.length) says.push(`${files.length > 1 ? `${item.name}: the` : "The"} template uses columns that aren't in the CSV: ${reply.missing_columns.join(", ")}`);
+      found.push({ ...reply, name: item.name });
+    }
+    if (missing.length) says.push(`Enter a value under Secrets for: ${missing.join(", ")}`);
+    if (says.length) {
+      stop(says.join("\n"));
+      if (missing.length) [...$("secretFields").querySelectorAll("input")].find(i => !i.value.trim())?.focus();
+      return;
+    }
+    checks = found;
+    $("skip").checked = false;
+    if (viewing) $("back").hidden = false; else showCheck(0);
+    if (matchMedia("(max-width: 860px)").matches) $("headline").scrollIntoView();
+  } catch (error) {
+    stop(error.message);
+  } finally {
+    $("checkButton").disabled = false;
+  }
+};
+const sum = (list, f) => list.reduce((n, x) => n + f(x), 0);
+const toSend = c => c.ready - (c.skip_duplicates ? c.repeats.length : 0);
+const sendable = () => checks.filter(c => toSend(c) > 0);
+function showCheck(at) {
+  const skipped = $("skip").checked;
+  clearRight();
+  check = checks[at]; page = 0;
+  states = check.lines.map(() => "ready");
+  for (const p of check.problems) states[p.index] = "problem";
+  for (const r of check.repeats) states[r.index] = "repeat";
+  drawMarks();
+  const rows = sum(checks, c => c.lines.length), ready = sum(checks, toSend), bad = sum(checks, c => c.problems.length);
+  const inFiles = checks.length > 1 ? ` in ${checks.length} files` : "";
+  headline(ready < rows ? `${ready.toLocaleString()} of ${plural(rows, "row")}${inFiles} ready to send` : `${rows === 1 ? "The row is" : `All ${rows.toLocaleString()} rows${inFiles} are`} ready`,
+    ready ? `${check.method} requests to ${allTargets()}. Nothing has been sent.` : "Nothing has been sent.");
+  $("fileArea").hidden = checks.length < 2;
+  $("fileSwitch").replaceChildren(...checks.map((c, i) => { const o = el("option", `${c.name}: ${toSend(c).toLocaleString()} of ${c.lines.length.toLocaleString()} ready`); o.value = i; return o; }));
+  $("fileSwitch").value = at;
+  const repeats = check.repeats.length;
+  listRows("problems", check.problems, p => p.error);
+  listRows("repeats", check.repeats, r => `Same as line ${r.of}`);
+  $("problemArea").hidden = !check.problems.length;
+  $("repeatArea").hidden = !repeats;
+  $("repeatText").textContent = check.skip_duplicates ? "These will be skipped."
+    : "These make the same request as an earlier row and will be sent too. To send each once, tick Skip duplicate rows and check again.";
+  $("sendArea").hidden = !ready;
+  $("skip").checked = skipped;
+  $("skipLabel").hidden = !bad;
+  $("skipText").textContent = `Skip ${bad === 1 ? "the row" : `the ${bad.toLocaleString()} rows`} with problems and send the rest`;
+  updateSend();
+  $("previewArea").hidden = !check.previews.length;
+  if (check.previews.length) showPreview();
+}
+function allTargets() {
+  const hosts = [...new Set(checks.flatMap(c => c.hosts))];
+  return target({ hosts, host_count: Math.max(hosts.length, ...checks.map(c => c.host_count)) });
+}
+$("fileSwitch").onchange = () => showCheck(Number($("fileSwitch").value));
+function listRows(id, items, describe) {
+  const line = (a, b) => { const tr = el("tr"); tr.append(el("td", a), el("td", b)); return tr; };
+  $(id).replaceChildren(...items.slice(0, SHOWN).map(x => line(`Line ${check.lines[x.index]}`, describe(x))));
+  if (items.length > SHOWN) $(id).append(line("", `and ${(items.length - SHOWN).toLocaleString()} more`));
+}
+const busy = () => queue.some(q => q.status === "running" || q.status === "queued");
+function updateSend() {
+  $("sendButton").textContent = `${busy() ? "Add to queue:" : "Send"} ${plural(sum(checks, toSend), "request")}`;
+  $("sendButton").disabled = checks.some(c => c.problems.length) && !$("skip").checked;
+}
+function showPreview() {
+  const all = check.previews, p = all[page];
+  $("previewTitle").textContent = `Preview of line ${p.line}`;
+  $("prev").disabled = page === 0;
+  $("next").disabled = page === all.length - 1;
+  $("preview").textContent = `${p.method} ${p.url}\n` + p.headers.map(([k, v]) => `${k}: ${v}\n`).join("") + (p.body == null ? "" : `\n${p.body}`);
+}
+$("prev").onclick = () => { page--; showPreview(); };
+$("next").onclick = () => { page++; showPreview(); };
+$("skip").onchange = updateSend;
+
+/* Send */
+function settings() {
+  const out = {};
+  out.slow_down = $("slow_down").checked;
+  for (const id of ["rate", "retries", "timeout", "max_wait"]) {
+    const value = $(id).valueAsNumber;
+    if (!$(id).checkValidity() || Number.isNaN(value)) {
+      if ($(id).closest("details")) $(id).closest("details").open = true; $(id).reportValidity(); $(id).focus();
+      return null;
+    }
+    out[id] = value;
+  }
+  out.rate /= Number($("rateUnit").value);
+  return out;
+}
+$("sendButton").onclick = () => {
+  const pace = settings();
+  if (!pace) return;
+  const count = sum(checks, toSend), list = sendable(), n = plural(count, "request");
+  $("confirmTitle").textContent = `Send ${count.toLocaleString()} ${check.method} ${count === 1 ? "request" : "requests"} to ${allTargets()}?`;
+  const minutes = pace.rate ? count / pace.rate / 60 : 0;
+  const bad = sum(checks, c => c.problems.length), repeats = sum(checks, c => c.repeats.length);
+  const says = [];
+  if (list.length > 1) says.push(`${list.length} files, one after another.`);
+  if (busy()) says.push("They'll wait for the files already in the queue.");
+  if (list.length < checks.length) says.push(`Left out, with nothing to send: ${checks.filter(c => !list.includes(c)).map(c => c.name).join(", ")}.`);
+  if (bad) says.push(`${plural(bad, "row")} with problems will be skipped.`);
+  if (repeats) says.push(`${plural(repeats, "duplicate row")} will be ${check.skip_duplicates ? "skipped" : "sent too"}.`);
+  if (check.across_files && (list.length > 1 || queue.length)) says.push("Rows already sent from another file in the queue will be skipped as they come up.");
+  if (pace.rate) says.push(`At up to ${$("rate").value} ${$("rateUnit").selectedOptions[0].text} this takes at least ${minutes >= 90 ? `${(minutes / 60).toFixed(1)} hours` : minutes >= 1 ? plural(Math.round(minutes), "minute") : plural(Math.max(1, Math.ceil(minutes * 60)), "second")}.`);
+  says.push("Requests that have gone out can't be taken back.");
+  $("confirmText").textContent = says.join(" ");
+  $("confirmSend").textContent = busy() ? `Add ${n} to the queue` : `Send ${n}`;
+  $("confirm").showModal();
+};
+$("confirmCancel").onclick = () => $("confirm").close();
+$("confirmSend").onclick = async () => {
+  $("confirm").close();
+  const pace = settings(), list = sendable(), skip = $("skip").checked;
+  $("sendButton").disabled = true;
+  let first = null;
+  try {
+    for (const c of list) {
+      const reply = await call("/api/run", { check_id: c.check_id, skip_invalid: skip, ...pace });
+      first ??= reply.run.id;
+      queue = reply.queue; hold = reply.hold;
+    }
+  } catch (error) {
+    // Checks are used up as files are queued, so start over from a new check.
+    checks = []; check = null;
+    clearRight();
+    headline(first ? "Some files were not queued" : "Nothing was sent", "See the queue for what was added, then check the rest again.");
+    showError("mainError", error.message);
+    drawQueue(); poll();
+    return;
+  }
+  // The files are in the queue now. Empty the list, so they can't be sent again by accident.
+  checks = []; check = null; files = [];
+  drawFiles(); drawColumns();
+  view((queue.find(q => q.status === "running") || { id: first }).id, true);
+};
+
+/* The queue */
+const LIVE = { queued: "Waiting", running: "Sending", done: "Done", stopped: "Stopped", crashed: "Ended unexpectedly" };
+const RESULTS = ["sent_ok", "sent_failed", "skipped", "interrupted", "not_sent"];
+const describeCounts = counts => RESULTS.filter(s => counts[s]).map(s => `${counts[s].toLocaleString()} ${LABELS[s].toLowerCase()}`).join(", ");
+function drawQueue() {
+  $("queueArea").hidden = !queue.length;
+  const live = queue.find(q => q.status === "running"), waiting = queue.filter(q => q.status === "queued").length;
+  $("stopButton").hidden = !live;
+  $("clearDone").hidden = !queue.some(q => !["running", "queued"].includes(q.status));
+  $("hold").hidden = !hold || !waiting || !!live;
+  const why = `${hold} ${waiting === 1 ? "1 file is" : `${waiting} files are`} on hold.`;
+  if ($("holdText").textContent !== why) $("holdText").textContent = why;
+  // Redraw only on change, so a button isn't replaced while it is being clicked.
+  const now = JSON.stringify([queue, viewing]);
+  if (now === drawQueue.last) return;
+  drawQueue.last = now;
+  $("queue").replaceChildren(...queue.map(q => {
+    const row = el("li", null, q.id === viewing ? "shown" : ""), name = el("button", q.name, "name");
+    if (q.id === viewing) name.setAttribute("aria-current", "true");
+    name.onclick = () => view(q.id, q.status === "running");
+    const done = sum(Object.values(q.counts), n => n);
+    const text = q.status === "queued" ? `Waiting, ${plural(q.total, "row")}` : q.status === "running" ? `Sending, ${done.toLocaleString()} of ${plural(q.total, "row")} done`
+      : `${LIVE[q.status]}${done ? `: ${describeCounts(q.counts)}` : ""}`;
+    row.append(name, el("span", text, "faint"));
+    if (q.status === "queued") {
+      const remove = el("button", "Remove", "small");
+      remove.setAttribute("aria-label", `Remove ${q.name} from the queue`);
+      remove.onclick = () => removeFromQueue([q]);
+      row.append(remove);
+    }
+    return row;
+  }));
+}
+async function removeFromQueue(list) {
+  try { for (const q of list) await call("/api/remove", { id: q.id }); }
+  catch (error) { showError("mainError", error.message); }
+  await refresh().catch(() => {});
+}
+$("clearDone").onclick = () => removeFromQueue(queue.filter(q => !["running", "queued"].includes(q.status)));
+$("continue").onclick = async () => {
+  try { await call("/api/continue", {}); following = true; poll(); }
+  catch (error) { showError("mainError", error.message); }
+};
+$("back").onclick = () => { viewing = null; following = false; $("back").hidden = true; drawQueue(); showCheck(0); };
+
+function view(id, follow) {
+  viewing = id; following = follow;
+  clearRight();
+  $("back").hidden = !checks.length;
+  $("onlyBad").checked = false;
+  headline("Loading", "");
+  drawQueue();
+  poll();
+}
+/* Ask for news once. Safe to call at any time: a reply that no longer fits is dropped. */
+async function refresh() {
+  const id = viewing, since = finished.length;
+  const reply = await call(`/api/run?id=${id || "none"}&since=${since}`);
+  queue = reply.queue; hold = reply.hold;
+  drawQueue();
+  if (id !== viewing) return true;
+  if (!id) { if (check) updateSend(); return false; }
+  if (!reply.run) { // removed from the list
+    viewing = null; $("back").hidden = true; drawQueue();
+    if (checks.length) showCheck(0); else { clearRight(); headline("No rows checked yet", "Add a CSV, set up the request, then check the rows. Checking sends nothing."); }
+    return false;
+  }
+  if (since !== finished.length) return true;
+  showRun(reply.run);
+  const next = queue.slice(queue.findIndex(q => q.id === id) + 1).find(q => q.status !== "queued");
+  if (following && next && !reply.run.more && !["running", "queued"].includes(reply.run.status)) view(next.id, true);
+  return reply.run.more;
+}
+let polling = false;
+async function poll() {
+  again = true;
+  if (polling) return;
+  polling = true;
+  while (again) {
+    again = false;
+    try {
+      const more = await refresh();
+      if (lostTouch) { lostTouch = false; showError("mainError"); }
+      if (more) again = true;
+      else if (queue.some(q => q.status === "running" || (q.status === "queued" && !hold))) { again = true; await new Promise(r => setTimeout(r, 300)); }
+    } catch (error) {
+      showError("mainError", error.message);
+      if (!error.lost) break;
+      lostTouch = again = true;
+      await new Promise(r => setTimeout(r, 1500));
+    }
+  }
+  polling = false;
+}
+let again = false, lostTouch = false;
+
+function showRun(reply) {
+  if (!run) {
+    states = reply.lines.map(() => "waiting");
+    // Show the pace being used in the unit that suits it.
+    const unit = [1, 60, 3600].find(u => { const n = reply.chosen_rate * u; return !n || (n > 0.99 && Math.abs(n * 10 - Math.round(n * 10)) < 1e-6); }) || 3600;
+    $("newRateUnit").value = unit; $("newRate").value = Math.round(reply.chosen_rate * unit * 100) / 100;
+  }
+  const news = !run || reply.events.length || run.status !== reply.status;
+  run = { ...run, ...reply };
+  for (const e of reply.events) { states[e.index] = e.outcome; finished.push(e); }
+  if (news) { drawMarks(); drawRows(); }
+  $("runArea").hidden = run.status !== "running";
+  $("rowArea").hidden = run.status === "queued";
+  $("resultArea").hidden = run.status === "queued" || run.status === "running" || !run.path;
+  const to = `${run.method} requests to ${target(run)}`;
+  if (run.status === "queued") return headline(`${run.csv_name} is waiting`, `${plural(run.total, "row")}, ${to}.`);
+  if (run.status === "running" || run.more) {
+    headline(`Sending: ${finished.length.toLocaleString()} of ${plural(states.length, "row")} done`, `${run.csv_name}, ${to}`);
+    $("paceNow").textContent = run.pace === run.chosen_pace ? `Pace: ${run.pace === "no limit" ? run.pace : `up to ${run.pace}`}`
+      : `Slowed down for the API's rate limit: ${run.pace} (you chose ${run.chosen_pace})`;
+    $("retrying").textContent = run.stopping ? "Finishing the request in progress" : run.retrying;
+    $("stopButton").disabled = run.stopping; $("stopButton").textContent = run.stopping ? "Stopping" : "Stop";
+    return;
+  }
+  $("stopButton").disabled = false; $("stopButton").textContent = "Stop";
+  const counts = {};
+  for (const s of states) counts[s] = (counts[s] || 0) + 1;
+  headline(`${run.crash ? "The run ended unexpectedly" : LIVE[run.status]}${finished.length ? `: ${describeCounts(counts)}` : ""}`,
+    `${run.csv_name}, ${to}.${run.slowed ? ` The API's rate limit slowed this run. It ended at ${run.pace}.` : ""}`);
+  if (run.crash) showError("mainError", `${run.crash}\nThe results file has every row finished before this. Rows still waiting are not in it, and the next one may have been sent.`);
+  $("path").textContent = run.path;
+}
+function drawRows() {
+  const only = $("onlyBad").checked;
+  const from = only ? finished.filter(e => e.outcome !== "sent_ok") : finished;
+  const shown = from.slice(-SHOWN).reverse(); // newest first
+  $("rows").replaceChildren(...shown.map(e => {
+    const tr = el("tr"), details = el("td");
+    const facts = [];
+    if (e.status) facts.push(e.error || `HTTP ${e.status}`); else if (e.error) facts.push(e.error);
+    if (e.ms != null) facts.push(`${e.ms} ms`);
+    if (e.attempts > 1) facts.push(`${e.attempts} attempts`);
+    details.append(facts.join(", "));
+    if (e.outcome === "sent_failed" && e.response) details.append(el("small", e.response));
+    tr.append(el("td", e.line), el("td", LABELS[e.outcome], e.outcome === "sent_ok" ? "good" : e.outcome === "not_sent" ? "" : "bad"), details);
+    return tr;
+  }));
+  $("rowNote").hidden = from.length <= SHOWN && from.length > 0;
+  $("rowNote").textContent = from.length ? `Showing the latest ${SHOWN} of ${from.length.toLocaleString()}. The results file has them all.` : only ? "Every row so far succeeded." : "Waiting for the first response.";
+}
+$("onlyBad").onchange = drawRows;
+$("stopButton").onclick = async () => {
+  $("stopButton").disabled = true; $("stopButton").textContent = "Stopping";
+  try { await call("/api/stop", {}); poll(); }
+  catch (error) { showError("mainError", error.message); }
+  finally { setTimeout(() => { if (!run?.stopping) { $("stopButton").disabled = false; $("stopButton").textContent = "Stop"; } }, 1500); }
+};
+$("setRate").onclick = async () => {
+  const value = $("newRate").valueAsNumber;
+  if (!$("newRate").checkValidity() || Number.isNaN(value)) return $("newRate").reportValidity();
+  try { await call("/api/rate", { rate: value / Number($("newRateUnit").value) }); }
+  catch (error) { showError("mainError", error.message); }
+};
+$("download").onclick = async () => {
+  try { save(await call(`/api/results?id=${run.id}`), run.path.split(/[\\/]/).pop()); }
+  catch (error) { showError("mainError", error.message); }
+};
+
+/* Start: load saved setups, and pick up the queue if the page was reloaded. */
+(async () => {
+  drawFields();
+  drawSetups();
+  try {
+    const now = await call("/api/run");
+    queue = now.queue; hold = now.hold;
+    if (queue.length) view((now.run || queue[0]).id, true);
+  } catch (error) {
+    headline("Not connected", "");
+    showError("mainError", error.message);
+    $("inputs").disabled = true;
+    return;
+  }
+  try { setups = (await call("/api/setups")).setups; drawSetups(); }
+  catch (error) { showError("setupError", error.message); }
+})();
+</script>
+</body>
+</html>
