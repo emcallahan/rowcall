@@ -242,3 +242,25 @@ def test_bad_numbers_are_rejected(tmp_path, server):
     code, out, _ = run(["run", str(csv_path), "-t", str(template), "--yes", "--retries", "-1"])
     assert code == EXIT_USAGE
     assert server.received == []
+
+
+def test_repeated_requests_are_sent_unless_skipping_duplicates(tmp_path, server):
+    rows = [("1", "a"), ("1 ", "a"), ("1", "b")]  # the first two make the same request
+    csv_path, template, results = setup(tmp_path, server, rows)
+    args = ["run", str(csv_path), "-t", str(template), "-o", str(results), "--yes"]
+
+    code, out, _ = run([*args, "--dry-run"])
+    assert code == EXIT_OK and "1 row(s) make the same request" in out and "--skip-duplicates" in out
+
+    code, out, _ = run([*args, "--skip-duplicates"])
+    assert code == EXIT_OK
+    assert "About to send 2 POST" in out and "Done: 2 succeeded, 0 failed, 1 skipped." in out
+    assert [json.loads(r["body"])["name"] for r in server.received] == ["a", "b"]
+    saved = read_results(results)
+    assert [r["rowcall_outcome"] for r in saved] == ["sent_ok", "skipped", "sent_ok"]
+    assert saved[1]["rowcall_error"] == "same request as line 2"
+
+    results.unlink()
+    server.received.clear()
+    run(args)
+    assert len(server.received) == 3

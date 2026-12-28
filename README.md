@@ -59,6 +59,10 @@ rows, and send them. It follows the same rules as the command line.
 - **Every row is checked first.** If any row has a problem (for example an
   empty value), nothing is sent until you fix it, or pass `--skip-invalid` to
   send only the good rows.
+- **Repeated rows are pointed out.** If several rows would make exactly the
+  same request, the check says so. Pass `--skip-duplicates` to send only the
+  first of each. The comparison is on the finished request, so columns the
+  template does not use make no difference.
 - **You confirm before anything is sent.**
 - **Secrets stay secret.** They come from environment variables, are masked in
   previews, and are replaced with `****` if an API echoes them back.
@@ -147,7 +151,7 @@ the key is: in previews, on screen, and in the results file.
 | Code | Meaning |
 |------|---------|
 | 0 | every row is ready (dry run) or was sent successfully |
-| 1 | some rows have problems, failed, or were skipped |
+| 1 | some rows have problems or failed (duplicates you chose to skip do not count) |
 | 2 | the template, CSV, or settings need fixing before anything can run |
 | 3 | you answered no at the confirmation prompt |
 | 130 | stopped with Ctrl+C |

@@ -64,6 +64,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="send the good rows even if some rows have problems (they are marked skipped)",
     )
+    run.add_argument(
+        "--skip-duplicates",
+        action="store_true",
+        help="when several rows make exactly the same request, send only the first (the rest are marked skipped)",
+    )
     run.add_argument("-y", "--yes", action="store_true", help="do not ask for confirmation before sending")
     run.add_argument(
         "--timeout",
@@ -170,7 +175,8 @@ def run_command(
 
     checked = check_rows(template, data, env)
     problems = [c for c in checked if c.problem]
-    ready = [c for c in checked if not c.problem]
+    repeats = [c for c in checked if c.duplicate_of is not None]
+    ready = [c for c in checked if not c.skip_reason(args.skip_duplicates)]
 
     if args.dry_run:
         show_previews(say, ready[: max(args.show, 0)])
@@ -178,6 +184,10 @@ def run_command(
     say()
     say(f"Checked {len(checked)} rows: {len(ready)} ready, {len(problems)} with problems.")
     show_problems(say, problems)
+    if repeats and args.skip_duplicates:
+        say(f"{len(repeats)} row(s) make the same request as an earlier row and will be skipped.")
+    elif repeats:
+        say(f"{len(repeats)} row(s) make the same request as an earlier row. Add --skip-duplicates to send each once.")
 
     if args.dry_run:
         say()
@@ -247,7 +257,7 @@ def run_command(
         finished = run_rows(
             checked,
             writer,
-            RunSettings(rate=args.rate, retries=args.retries, max_wait=args.max_wait, timeout=args.timeout),
+            RunSettings(rate=args.rate, retries=args.retries, max_wait=args.max_wait, timeout=args.timeout, skip_duplicates=args.skip_duplicates),
             on_row=on_row,
             on_retry=on_retry,
             sleep=sleep,
@@ -258,7 +268,7 @@ def run_command(
     say()
     if interrupted:
         say("Stopped by Ctrl+C. Every row is in the results file, including the ones not sent.")
-    summary = f"{counts['sent_ok']} succeeded, {counts['sent_failed']} failed, {len(problems)} skipped"
+    summary = f"{counts['sent_ok']} succeeded, {counts['sent_failed']} failed, {counts['skipped']} skipped"
     if interrupted:
         summary += f", {counts['interrupted']} interrupted, {counts['not_sent']} not sent"
     say(f"Done: {summary}.")

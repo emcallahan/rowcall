@@ -3,6 +3,7 @@
 import base64
 import csv
 import io
+import os
 import threading
 import time
 from types import SimpleNamespace
@@ -108,6 +109,18 @@ def test_problem_rows_block_sending_unless_skipped(ui, server):
     ui.call("/api/run", {**body, "skip_invalid": True})
     run = wait_for(ui)
     assert [r["rowcall_outcome"] for r in saved(run)] == ["sent_ok", "skipped"]
+
+
+def test_repeats_are_reported_and_skipped_only_if_asked(ui, server):
+    for skip, sent in ((False, 3), (True, 2)):
+        server.received.clear()
+        check = ui.call("/api/check", inputs(server, [("1", "a"), ("2", "b"), ("1", "a")])).json()
+        assert check["repeats"] == [{"index": 2, "of": 2}]
+        ui.call("/api/run", {"check_id": check["check_id"], "rate": 0, "skip_duplicates": skip})
+        run = wait_for(ui)
+        assert len(server.received) == sent
+        ui.app.run = None  # both runs can land in the same second
+        os.remove(run["path"])
 
 
 def test_entered_secret_is_used_and_hidden(ui, server):

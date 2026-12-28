@@ -67,6 +67,7 @@ summary { cursor: pointer; color: var(--blue); font-weight: 600; }
 .marks { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--mark, 14px), 1fr)); gap: 3px; margin: 14px 0 10px; }
 .marks i { height: 22px; background: var(--blank); }
 :is(.marks, .key) .ready { box-shadow: inset 0 0 0 1.5px var(--blue); background: none; }
+:is(.marks, .key) .repeat { background: linear-gradient(to top, var(--blue) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--blue); }
 :is(.marks, .key) .sent_ok { background: var(--good); }
 :is(.marks, .key) :is(.problem, .skipped) { background: repeating-linear-gradient(135deg, var(--bad) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1.5px var(--bad); }
 :is(.marks, .key) :is(.sent_failed, .interrupted) { background: var(--bad); }
@@ -158,6 +159,7 @@ dialog .bar { margin-top: 18px; }
 
     <section id="sendArea" hidden>
       <label class="tick" id="skipLabel"><input type="checkbox" id="skip"><span id="skipText"></span></label>
+      <label class="tick" id="repeatLabel"><input type="checkbox" id="skipRepeats"><span id="repeatText"></span></label>
       <button class="main" id="sendButton"></button>
     </section>
 
@@ -174,6 +176,12 @@ dialog .bar { margin-top: 18px; }
     <section id="problemArea" hidden>
       <h2>Rows with problems</h2>
       <div class="scroll" tabindex="0" role="region" aria-label="Rows with problems"><table class="list"><tbody id="problems"></tbody></table></div>
+    </section>
+
+    <section id="repeatArea" hidden>
+      <h2>Repeated rows</h2>
+      <p class="faint">These make exactly the same request as an earlier row.</p>
+      <div class="scroll" tabindex="0" role="region" aria-label="Repeated rows"><table class="list"><tbody id="repeats"></tbody></table></div>
     </section>
 
     <section id="rowArea" hidden>
@@ -209,10 +217,10 @@ const $ = id => document.getElementById(id);
 const key = location.hash.slice(1);
 const SHOWN = 200;
 const LABELS = {
-  ready: "Ready", problem: "With problems", sent_ok: "Succeeded", sent_failed: "Failed",
+  ready: "Ready", problem: "With problems", repeat: "Repeated", sent_ok: "Succeeded", sent_failed: "Failed",
   skipped: "Skipped", interrupted: "Interrupted", not_sent: "Not sent", waiting: "Waiting",
 };
-const BAD_FIRST = ["interrupted", "sent_failed", "problem", "skipped", "not_sent", "ready", "waiting", "sent_ok"];
+const BAD_FIRST = ["interrupted", "sent_failed", "problem", "skipped", "not_sent", "repeat", "ready", "waiting", "sent_ok"];
 
 let csv = null;        // {name, data}
 let check = null;      // the last good check, or null if it no longer matches the inputs
@@ -364,7 +372,7 @@ const secretValues = () => Object.fromEntries([...$("secretFields").querySelecto
 /* The roll */
 function clearRight() {
   check = null; run = null; finished = []; states = [];
-  for (const id of ["marks", "key", "sendArea", "runArea", "resultArea", "problemArea", "rowArea", "previewArea"]) $(id).hidden = true;
+  for (const id of ["marks", "key", "sendArea", "runArea", "resultArea", "problemArea", "repeatArea", "rowArea", "previewArea"]) $(id).hidden = true;
   showError("mainError");
 }
 function drawMarks() {
@@ -383,7 +391,7 @@ function drawMarks() {
     }
     if (box.children[m].className !== worst) box.children[m].className = worst;
   }
-  $("key").replaceChildren(...["ready", "waiting", "sent_ok", "sent_failed", "problem", "skipped", "interrupted", "not_sent"]
+  $("key").replaceChildren(...["ready", "repeat", "waiting", "sent_ok", "sent_failed", "problem", "skipped", "interrupted", "not_sent"]
     .filter(s => counts[s]).map(s => {
       const item = el("span"), swatch = el("i", null, s);
       item.append(swatch, `${counts[s].toLocaleString()} ${LABELS[s].toLowerCase()}`);
@@ -428,23 +436,35 @@ function showCheck(reply) {
   check = reply; page = 0;
   states = reply.lines.map(() => "ready");
   for (const p of reply.problems) states[p.index] = "problem";
+  for (const r of reply.repeats) states[r.index] = "repeat";
   drawMarks();
   const bad = reply.problems.length;
   headline(bad ? `${reply.ready.toLocaleString()} of ${plural(states.length, "row")} ready` : `${states.length === 1 ? "The row is" : `All ${states.length.toLocaleString()} rows are`} ready`,
     reply.ready ? `${reply.method} requests to ${target(reply)}. Nothing has been sent.` : "Nothing has been sent.");
-  $("problems").replaceChildren(...reply.problems.slice(0, SHOWN).map(p => {
-    const tr = el("tr"); tr.append(el("td", `Line ${reply.lines[p.index]}`), el("td", p.error)); return tr;
-  }));
-  if (bad > SHOWN) { const tr = el("tr"); tr.append(el("td", ""), el("td", `and ${(bad - SHOWN).toLocaleString()} more`)); $("problems").append(tr); }
+  const repeats = reply.repeats.length;
+  listRows("problems", reply.problems, p => p.error);
+  listRows("repeats", reply.repeats, r => `Same as line ${r.of}`);
+  $("repeatArea").hidden = $("repeatLabel").hidden = !repeats;
+  $("skipRepeats").checked = false;
+  $("repeatText").textContent = `Skip the ${repeats === 1 ? "row that repeats" : `${repeats.toLocaleString()} rows that repeat`} an earlier request`;
   $("problemArea").hidden = !bad;
   $("sendArea").hidden = !reply.ready;
   $("skip").checked = false;
   $("skipLabel").hidden = !bad;
   $("skipText").textContent = `Skip ${bad === 1 ? "the row" : `the ${bad.toLocaleString()} rows`} with problems and send the rest`;
-  $("sendButton").textContent = `Send ${plural(reply.ready, "request")}`;
-  $("sendButton").disabled = bad > 0;
+  updateSend();
   $("previewArea").hidden = !reply.previews.length;
   if (reply.previews.length) showPreview();
+}
+function listRows(id, items, describe) {
+  const line = (a, b) => { const tr = el("tr"); tr.append(el("td", a), el("td", b)); return tr; };
+  $(id).replaceChildren(...items.slice(0, SHOWN).map(x => line(`Line ${check.lines[x.index]}`, describe(x))));
+  if (items.length > SHOWN) $(id).append(line("", `and ${(items.length - SHOWN).toLocaleString()} more`));
+}
+const toSend = () => check.ready - ($("skipRepeats").checked ? check.repeats.length : 0);
+function updateSend() {
+  $("sendButton").textContent = `Send ${plural(toSend(), "request")}`;
+  $("sendButton").disabled = check.problems.length > 0 && !$("skip").checked;
 }
 function showPreview() {
   const all = check.previews, p = all[page];
@@ -455,7 +475,7 @@ function showPreview() {
 }
 $("prev").onclick = () => { page--; showPreview(); };
 $("next").onclick = () => { page++; showPreview(); };
-$("skip").onchange = () => { $("sendButton").disabled = !$("skip").checked; };
+$("skip").onchange = $("skipRepeats").onchange = updateSend;
 
 /* Send */
 function settings() {
@@ -473,11 +493,12 @@ function settings() {
 $("sendButton").onclick = () => {
   const pace = settings();
   if (!pace) return;
-  const n = plural(check.ready, "request");
-  $("confirmTitle").textContent = `Send ${check.ready.toLocaleString()} ${check.method} ${check.ready === 1 ? "request" : "requests"} to ${target(check)}?`;
-  const minutes = pace.rate ? check.ready / pace.rate / 60 : 0;
+  const count = toSend(), n = plural(count, "request");
+  $("confirmTitle").textContent = `Send ${count.toLocaleString()} ${check.method} ${count === 1 ? "request" : "requests"} to ${target(check)}?`;
+  const minutes = pace.rate ? count / pace.rate / 60 : 0;
   const says = [];
   if (check.problems.length) says.push(`${plural(check.problems.length, "row")} with problems will be skipped.`);
+  if (check.repeats.length) says.push(`${plural(check.repeats.length, "repeated row")} will be ${$("skipRepeats").checked ? "skipped" : "sent too"}.`);
   if (pace.rate) says.push(`At up to ${pace.rate} per second this takes at least ${minutes >= 1 ? plural(Math.round(minutes), "minute") : plural(Math.max(1, Math.ceil(minutes * 60)), "second")}.`);
   says.push("Requests that have gone out can't be taken back.");
   $("confirmText").textContent = says.join(" ");
@@ -490,7 +511,7 @@ $("confirmSend").onclick = async () => {
   const pace = settings();
   $("sendButton").disabled = true;
   try {
-    const reply = await call("/api/run", { check_id: check.check_id, skip_invalid: $("skip").checked, ...pace });
+    const reply = await call("/api/run", { check_id: check.check_id, skip_invalid: $("skip").checked, skip_duplicates: $("skipRepeats").checked, ...pace });
     showRun(reply.run);
   } catch (error) {
     $("sendButton").disabled = false;

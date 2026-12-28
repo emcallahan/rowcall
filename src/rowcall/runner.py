@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -31,6 +33,15 @@ class CheckedRow:
     request: RenderedRequest | None  # real values, used for sending
     preview: RenderedRequest | None  # secrets masked, safe to print
     problem: str = ""
+    duplicate_of: int | None = None  # line of the first row that makes exactly the same request
+
+    def skip_reason(self, skip_duplicates: bool) -> str:
+        """Why this row will not be sent, or "" if it will be."""
+        if self.problem:
+            return self.problem
+        if skip_duplicates and self.duplicate_of is not None:
+            return f"same request as line {self.duplicate_of}"
+        return ""
 
 
 @dataclass
@@ -55,10 +66,12 @@ class RunSettings:
     retries: int = 3
     max_wait: float = 60.0
     timeout: float = 30.0
+    skip_duplicates: bool = False
 
 
 def check_rows(template: RequestTemplate, data: CsvData, env: Mapping[str, str]) -> list[CheckedRow]:
     checked: list[CheckedRow] = []
+    first_line: dict[bytes, int] = {}
     for row in data.rows:
         try:
             preview = render(template, row.values, env, mask_secrets=True)
@@ -66,8 +79,14 @@ def check_rows(template: RequestTemplate, data: CsvData, env: Mapping[str, str])
         except TemplateError as exc:
             checked.append(CheckedRow(row, None, None, str(exc)))
             continue
-        checked.append(CheckedRow(row, request, preview))
+        first = first_line.setdefault(_fingerprint(request), row.line)
+        checked.append(CheckedRow(row, request, preview, duplicate_of=None if first == row.line else first))
     return checked
+
+
+def _fingerprint(request: RenderedRequest) -> bytes:
+    parts = [request.method, request.url, request.headers, request.body]
+    return hashlib.sha256(json.dumps(parts, default=str).encode("utf-8")).digest()
 
 
 def default_results_path(csv_path: str) -> Path:
@@ -120,10 +139,11 @@ def run_rows(
                 sender.attempted = False
                 if before_row:
                     before_row()
-                if item.problem:
-                    record(index, "skipped", item.problem)
+                reason = item.skip_reason(settings.skip_duplicates)
+                if reason:
+                    record(index, "skipped", reason)
                     recorded += 1
-                    on_row(RowOutcome(index, item.row.line, "skipped", item.problem))
+                    on_row(RowOutcome(index, item.row.line, "skipped", reason))
                     continue
                 result, attempts = sender.send(item.request)
                 outcome = "sent_ok" if result.ok else "sent_failed"
@@ -136,8 +156,9 @@ def run_rows(
             in_progress = recorded if sender.attempted else None
             for index in range(recorded, len(checked)):
                 item = checked[index]
-                if item.problem:
-                    outcome, error = "skipped", item.problem
+                reason = item.skip_reason(settings.skip_duplicates)
+                if reason:
+                    outcome, error = "skipped", reason
                 elif index == in_progress:
                     outcome, error = "interrupted", STOPPED_DURING
                 else:

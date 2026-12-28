@@ -6,6 +6,8 @@
   only to your own computer
 - Basic auth: an `auth` section in the template takes a username and an
   optional password, for APIs that use the API key as the username
+- `--skip-duplicates`: when several rows make exactly the same request, send
+  only the first. The check points out repeats either way
 - A CSV or template that is not UTF-8 text now gets a clear error instead of a
   crash
 

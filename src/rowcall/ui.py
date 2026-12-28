@@ -165,12 +165,14 @@ class App:
             lines=[item.row.line for item in rows],
             ready=len(ready),
             problems=[{"index": i, "error": item.problem} for i, item in enumerate(rows) if item.problem],
+            repeats=[{"index": i, "of": item.duplicate_of} for i, item in enumerate(rows) if item.duplicate_of is not None],
             previews=[_preview(item) for item in ready[:MAX_PREVIEWS]],
         )
         return reply
 
     def start(self, body: dict) -> dict:
         settings = _settings(body)
+        settings.skip_duplicates = body.get("skip_duplicates") is True
         with self.lock:
             if self.run and self.run.active:
                 raise UiError("A run is already in progress.", 409)
