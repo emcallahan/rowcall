@@ -2,6 +2,8 @@ import csv
 import io
 import json
 
+import pytest
+
 from rowcall.cli import EXIT_CANCELLED, EXIT_INTERRUPTED, EXIT_OK, EXIT_ROW_PROBLEMS, EXIT_USAGE, main
 from rowcall.sender import send
 
@@ -170,7 +172,7 @@ def test_retries_after_429_and_honors_retry_after(tmp_path, server):
 
     assert code == EXIT_OK
     assert len(server.received) == 2
-    assert sleeps == [2.0]  # the server's Retry-After
+    assert sleeps[0] == 2.0  # the server's Retry-After
     assert "retrying in 2s (retry 1 of 3)" in out
     assert read_results(results)[0]["rowcall_attempts"] == "2"
 
@@ -212,7 +214,7 @@ def test_rate_limit_spaces_out_requests(tmp_path, server):
     # does not move and the second wait covers the time until the 1.0s slot.
     assert len(sleeps) == 2
     assert 0 < sleeps[0] <= 0.5 and 0.5 < sleeps[1] <= 1.0
-    assert "up to 2 request(s) per second" in out
+    assert "up to 2 per second" in out
 
 
 def test_ctrl_c_marks_every_row_and_stops(tmp_path, server):
@@ -258,9 +260,54 @@ def test_repeated_requests_are_sent_unless_skipping_duplicates(tmp_path, server)
     assert [json.loads(r["body"])["name"] for r in server.received] == ["a", "b"]
     saved = read_results(results)
     assert [r["rowcall_outcome"] for r in saved] == ["sent_ok", "skipped", "sent_ok"]
-    assert saved[1]["rowcall_error"] == "same request as line 2"
+    assert saved[1]["rowcall_error"] == "duplicate of line 2"
 
     results.unlink()
     server.received.clear()
     run(args)
     assert len(server.received) == 3
+
+
+def test_no_header_sends_the_first_line_too(tmp_path, server):
+    csv_path, template, results = setup(tmp_path, server, [])
+    csv_path.write_text("1,a\n2,b\n", encoding="utf-8")
+    text = template.read_text(encoding="utf-8").replace("{{id}}", "{{column_1}}").replace("{{name}}", "{{column_2}}")
+    template.write_text(text, encoding="utf-8")
+    code, _, _ = run(["run", str(csv_path), "-t", str(template), "-o", str(results), "--yes", "--no-header"])
+    assert code == EXIT_OK
+    assert [r["path"] for r in server.received] == ["/items/1", "/items/2"]
+    assert [r["rowcall_line"] for r in read_results(results)] == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    "options, sent",
+    [
+        ([], ["a@x.com", "A@X.com", "a@x.com", "b@x.com"]),
+        (["--ignore-case"], ["a@x.com", "a@x.com", "b@x.com"]),
+        (["--match-on", "name"], ["a@x.com", "A@X.com", "b@x.com"]),
+        (["--match-on", "name", "--ignore-case"], ["a@x.com", "b@x.com"]),
+        (["--match-on", "id", "--match-on", "name", "--ignore-case"], ["a@x.com", "a@x.com", "b@x.com"]),
+    ],
+)
+def test_choosing_what_counts_as_a_duplicate(tmp_path, server, options, sent):
+    rows = [("1", "a@x.com"), ("1", "A@X.com"), ("2", "a@x.com"), ("3", "b@x.com")]
+    csv_path, template, results = setup(tmp_path, server, rows)
+    args = ["run", str(csv_path), "-t", str(template), "-o", str(results), "--yes", "--skip-duplicates", "--rate", "0"]
+    code, _, _ = run([*args, *options])
+    assert code == EXIT_OK
+    assert [json.loads(r["body"])["name"] for r in server.received] == sent
+
+
+def test_rows_blank_in_the_matched_column_are_all_sent(tmp_path, server):
+    csv_path, template, results = setup(tmp_path, server, [("", "a"), ("", "b")], path="/items")
+    run(["run", str(csv_path), "-t", str(template), "-o", str(results), "--yes", "--skip-duplicates", "--match-on", "id"])
+    assert len(server.received) == 2
+
+
+def test_duplicate_options_are_checked(tmp_path, server):
+    csv_path, template, _ = setup(tmp_path, server, [("1", "a")])
+    args = ["run", str(csv_path), "-t", str(template), "--dry-run"]
+    code, out, _ = run([*args, "--ignore-case"])
+    assert code == EXIT_USAGE and "--skip-duplicates" in out
+    code, out, _ = run([*args, "--skip-duplicates", "--match-on", "nope"])
+    assert code == EXIT_USAGE and "nope" in out

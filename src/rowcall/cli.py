@@ -17,7 +17,8 @@ from urllib.parse import urlparse
 from . import __version__
 from .csvio import CsvError, read_csv
 from .results import ResultsWriter
-from .runner import CheckedRow, RowOutcome, RunSettings, check_rows, default_results_path, run_rows
+from .retry import RateLimiter, describe_rate, parse_rate
+from .runner import CheckedRow, Matching, RowOutcome, RunSettings, check_rows, default_results_path, run_rows
 from .sender import SendResult, send
 from .template import TemplateError, load_template
 
@@ -30,6 +31,13 @@ EXIT_INTERRUPTED = 130  # the usual exit code for a program stopped with Ctrl+C
 MAX_PROBLEMS_SHOWN = 10
 
 
+def _rate(text: str) -> float:
+    try:
+        return parse_rate(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rowcall",
@@ -39,8 +47,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="run a template against every row of a CSV")
-    run.add_argument("csv", help="input CSV file (first line must be column names)")
+    run.add_argument("csv", help="input CSV file (first line must be column names, unless --no-header is given)")
     run.add_argument("-t", "--template", required=True, help="request template (YAML)")
+    run.add_argument(
+        "--no-header",
+        action="store_true",
+        help="the first line is data, not column names; use {{column_1}}, {{column_2}}, ... in the template",
+    )
     run.add_argument(
         "--dry-run",
         action="store_true",
@@ -67,7 +80,19 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--skip-duplicates",
         action="store_true",
-        help="when several rows make exactly the same request, send only the first (the rest are marked skipped)",
+        help="when several rows make the same request, send only the first (the rest are marked skipped)",
+    )
+    run.add_argument(
+        "--match-on",
+        action="append",
+        default=[],
+        metavar="COLUMN",
+        help="with --skip-duplicates, compare this column instead of the whole request (repeat for more columns)",
+    )
+    run.add_argument(
+        "--ignore-case",
+        action="store_true",
+        help="with --skip-duplicates, treat upper and lower case as the same",
     )
     run.add_argument("-y", "--yes", action="store_true", help="do not ask for confirmation before sending")
     run.add_argument(
@@ -79,10 +104,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument(
         "--rate",
-        type=float,
+        type=_rate,
         default=5.0,
-        metavar="PER_SECOND",
-        help="at most this many requests per second, retries included (default: 5, 0 = no limit)",
+        metavar="RATE",
+        help="fastest pace, retries included: a number per second, or like 100/min or 1000/hour "
+        "(default: 5, 0 = no limit)",
+    )
+    run.add_argument(
+        "--fixed-rate",
+        action="store_true",
+        help="keep to --rate even when the server answers that there are too many requests",
     )
     run.add_argument(
         "--retries",
@@ -149,9 +180,13 @@ def run_command(
         say("Error: --retries, --rate and --max-wait cannot be negative, and --timeout must be above 0.")
         return EXIT_USAGE
 
+    if (args.match_on or args.ignore_case) and not args.skip_duplicates:
+        say("Error: --match-on and --ignore-case only work together with --skip-duplicates.")
+        return EXIT_USAGE
+
     try:
         template = load_template(args.template)
-        data = read_csv(args.csv)
+        data = read_csv(args.csv, header=not args.no_header)
     except (TemplateError, CsvError) as exc:
         say(f"Error: {exc}")
         return EXIT_USAGE
@@ -164,6 +199,11 @@ def run_command(
         say(f"Error: the template uses column(s) not in the CSV: {', '.join(missing_columns)}")
         return EXIT_USAGE
 
+    unknown = [name for name in args.match_on if name not in data.columns]
+    if unknown:
+        say(f"Error: --match-on names column(s) not in the CSV: {', '.join(unknown)}")
+        return EXIT_USAGE
+
     missing_env = sorted(name for name in template.env_vars() if not env.get(name))
     if missing_env:
         say(f"Error: set these environment variable(s) first: {', '.join(missing_env)}")
@@ -173,7 +213,7 @@ def run_command(
         say("Nothing to do: the CSV has no data rows.")
         return EXIT_OK
 
-    checked = check_rows(template, data, env)
+    checked = check_rows(template, data, env, Matching(tuple(args.match_on), args.ignore_case))
     problems = [c for c in checked if c.problem]
     repeats = [c for c in checked if c.duplicate_of is not None]
     ready = [c for c in checked if not c.skip_reason(args.skip_duplicates)]
@@ -185,7 +225,7 @@ def run_command(
     say(f"Checked {len(checked)} rows: {len(ready)} ready, {len(problems)} with problems.")
     show_problems(say, problems)
     if repeats and args.skip_duplicates:
-        say(f"{len(repeats)} row(s) make the same request as an earlier row and will be skipped.")
+        say(f"{len(repeats)} row(s) are duplicates of an earlier row and will be skipped.")
     elif repeats:
         say(f"{len(repeats)} row(s) make the same request as an earlier row. Add --skip-duplicates to send each once.")
 
@@ -211,8 +251,11 @@ def run_command(
         say(f"{len(problems)} row(s) with problems will be skipped.")
     if args.rate > 0:
         minutes = len(ready) / args.rate / 60
-        estimate = f"about {minutes:.0f} minute(s)" if minutes >= 1 else "under a minute"
-        say(f"Pace: up to {args.rate:g} request(s) per second, {estimate} without retries.")
+        if minutes >= 90:
+            estimate = f"about {minutes / 60:.1f} hours"
+        else:
+            estimate = f"about {minutes:.0f} minute(s)" if minutes >= 1 else "under a minute"
+        say(f"Pace: up to {describe_rate(args.rate)}, {estimate} without retries.")
 
     if not args.yes:
         if not interactive:
@@ -236,9 +279,12 @@ def run_command(
     total = len(ready)
     number = 0
 
-    def on_retry(attempt: int, result: SendResult, delay: float) -> None:
+    def on_retry(attempt: int, most: int, result: SendResult, delay: float) -> None:
         reason = writer.redact(result.error)
-        say(f"      {reason}, retrying in {delay:g}s (retry {attempt} of {args.retries})")
+        say(f"      {reason}, retrying in {delay:g}s (retry {attempt} of {most})")
+
+    def on_slower(per_second: float) -> None:
+        say(f"      Going too fast for this server. Slowing down to {describe_rate(per_second)}.")
 
     def on_row(done: RowOutcome) -> None:
         nonlocal number
@@ -252,14 +298,23 @@ def run_command(
         else:
             say(f"  [{number}/{total}] line {done.line}: FAILED {writer.redact(result.error)}{tries}")
 
+    limiter = RateLimiter(args.rate, sleep=sleep, slow_down=not args.fixed_rate)
     say()
     with writer:
         finished = run_rows(
             checked,
             writer,
-            RunSettings(rate=args.rate, retries=args.retries, max_wait=args.max_wait, timeout=args.timeout, skip_duplicates=args.skip_duplicates),
+            RunSettings(
+                rate=args.rate,
+                retries=args.retries,
+                max_wait=args.max_wait,
+                timeout=args.timeout,
+                skip_duplicates=args.skip_duplicates,
+            ),
             on_row=on_row,
             on_retry=on_retry,
+            on_slower=on_slower,
+            limiter=limiter,
             sleep=sleep,
             send_fn=send_fn,
         )
@@ -272,6 +327,8 @@ def run_command(
     if interrupted:
         summary += f", {counts['interrupted']} interrupted, {counts['not_sent']} not sent"
     say(f"Done: {summary}.")
+    if limiter.slowed:
+        say(f"Pace at the end: {describe_rate(limiter.per_second)}. Use a lower --rate next time to avoid the slowdown.")
     say(f"Results: {results_path}")
     if interrupted:
         return EXIT_INTERRUPTED

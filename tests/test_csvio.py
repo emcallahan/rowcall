@@ -45,3 +45,13 @@ def test_rejects_bad_files(tmp_path, text, message):
 def test_missing_file(tmp_path):
     with pytest.raises(CsvError, match="not found"):
         read_csv(tmp_path / "nope.csv")
+
+
+def test_file_without_a_header(tmp_path):
+    data = read_csv(write(tmp_path, "\n1,a\n1,a\n2\n"), header=False)
+    assert data.columns == ["column_1", "column_2"]
+    assert [(r.line, list(r.values.values())) for r in data.rows] == [(2, ["1", "a"]), (3, ["1", "a"]), (4, ["2", ""])]
+    with pytest.raises(CsvError, match="first row has 1 columns"):
+        read_csv(write(tmp_path, "1\n1,2\n"), header=False)
+    with pytest.raises(CsvError, match="empty"):
+        read_csv(write(tmp_path, "\n"), header=False)

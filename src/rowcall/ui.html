@@ -22,17 +22,19 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
-  margin: 0; background: var(--paper); color: var(--ink);
+  margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--paper); color: var(--ink);
   font: 16px/1.5 Seravek, "Gill Sans Nova", Candara, Ubuntu, Calibri, "Noto Sans", sans-serif;
 }
 header { padding: 20px 28px 16px; display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; }
 h1 { font-size: 26px; line-height: 1.1; margin: 0; }
 header p { margin: 0; color: var(--faint); }
-main { display: grid; grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr); border-top: 1px solid var(--rule); min-height: calc(100vh - 66px); }
-.inputs { padding: 24px 28px 40px; border-right: 1px solid var(--rule); }
+main { display: grid; grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr); border-top: 1px solid var(--rule); flex: 1; min-height: 0; }
+.inputs, .roll { overflow-y: auto; }
+.inputs { padding: 24px 28px 0; border-right: 1px solid var(--rule); }
 .roll { padding: 24px 28px 40px; background: var(--sheet); min-width: 0; }
 h2 { font-size: 19px; line-height: 1.3; margin: 0 0 8px; }
 h3 { font-size: 16px; margin: 0 0 6px; }
+.check { position: sticky; bottom: 0; background: var(--paper); border-top: 1px solid var(--rule); margin: 0 -28px; padding: 12px 28px; }
 .inputs section { margin-bottom: 26px; }
 .roll section { margin-top: 28px; }
 p { margin: 0 0 8px; max-width: 68ch; }
@@ -53,10 +55,33 @@ textarea, input[type=password], input[type=number] {
   font: 14px/1.5 var(--mono); color: var(--ink); background: var(--sheet); border: 1px solid var(--faint);
   border-radius: 3px; padding: 8px 10px; width: 100%;
 }
-textarea { height: 270px; resize: vertical; display: block; white-space: pre; overflow: auto; }
+textarea { height: 250px; resize: vertical; display: block; white-space: pre; overflow: auto; }
 textarea::placeholder { color: var(--faint); opacity: 1; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; max-height: 116px; overflow: auto; padding: 3px; }
 .chips button { font: 13px/1.4 var(--mono); padding: 2px 8px; border-color: var(--rule); }
+.sample { margin: 10px 0 0; overflow-x: auto; }
+.sample table { border-collapse: collapse; font-size: 14px; }
+.sample td, .sample th { text-align: left; padding: 3px 14px 3px 0; border-bottom: 1px solid var(--rule); white-space: nowrap; max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+select, .map input[type=text], #url {
+  font: inherit; font-size: 15px; color: var(--ink); background: var(--sheet); border: 1px solid var(--faint);
+  border-radius: 3px; padding: 6px 8px; width: 100%; min-width: 0; height: 36px;
+}
+.map input.path, #url { font-family: var(--mono); font-size: 14px; }
+.request { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 8px; margin-bottom: 18px; }
+.map { list-style: none; margin: 0 0 10px; padding: 0; }
+.map li { border-top: 1px solid var(--rule); padding: 10px 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 36px; gap: 6px 8px; align-items: center; }
+.map li:last-child { border-bottom: 1px solid var(--rule); }
+.map .remove { height: 36px; padding: 0; font-size: 20px; line-height: 1; border-color: var(--rule); }
+.map label { font-size: 14px; display: flex; gap: 6px; align-items: center; }
+.map .fixed { grid-column: 1 / -1; }
+.maphead { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 36px; gap: 8px; font-size: 14px; color: var(--faint); font-weight: 600; margin-bottom: 4px; }
+.rate { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.rate input { width: 100px; height: 36px; }
+.rate select { width: 130px; }
+.nested { margin: 10px 0 0 25px; }
+.nested .tick { margin-bottom: 4px; }
+.picks { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 4px 0 4px 25px; max-height: 150px; overflow: auto; }
+.picks label { display: flex; gap: 6px; align-items: baseline; }
 .link { font: inherit; padding: 0; border: 0; background: none; text-decoration: underline; }
 .field { display: block; margin: 10px 0; }
 .pace { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; }
@@ -93,6 +118,9 @@ dialog::backdrop { background: rgb(10 25 20 / .5); }
 dialog .bar { margin-top: 18px; }
 @media (max-width: 860px) {
   main { grid-template-columns: minmax(0, 1fr); }
+  body { height: auto; }
+  .inputs, .roll { overflow: visible; }
+  .check { margin: 0 -18px; padding: 12px 18px; }
   .inputs { border-right: 0; border-bottom: 1px solid var(--rule); }
   header, .inputs, .roll { padding-left: 18px; padding-right: 18px; }
 }
@@ -112,11 +140,28 @@ dialog .bar { margin-top: 18px; }
         <label class="pick"><span id="csvPick">Choose CSV</span><input type="file" id="csvFile" accept=".csv,text/csv"></label>
         <span id="csvInfo" class="faint">or drop it here</span>
       </div>
+      <label class="tick" style="margin:10px 0 0"><input type="checkbox" id="header" checked> First row has the column names</label>
+      <p class="faint" id="headerHint" hidden>The first row looks like data. If it is, untick this so it gets sent too.</p>
       <div class="error" id="csvError" role="alert" hidden></div>
+      <div class="sample" id="sample" tabindex="0" role="region" aria-label="First rows of the CSV" hidden></div>
+    </section>
+    <section>
+      <h2>Request</h2>
+      <div class="request">
+        <select id="method" aria-label="Method"><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>GET</option><option>HEAD</option><option>OPTIONS</option></select>
+        <input type="text" id="url" aria-label="URL" placeholder="https://api.example.com/users" spellcheck="false" autocapitalize="off">
+      </div>
+      <h3>JSON fields</h3>
+      <p class="faint" id="mapHelp">Choose which columns to send and where each one goes in the JSON. Use <code>address.city</code> for a field inside another, and <code>items[0].sku</code> for a list.</p>
+      <div class="error" id="mapError" role="alert" hidden></div>
+      <div class="maphead" id="mapHead" hidden><span>Value from</span><span>JSON field</span></div>
+      <ul class="map" id="map"></ul>
+      <div class="bar" id="mapButtons"><button id="addField">Add field</button><button id="addAll">Add every column</button></div>
+      <p class="faint" id="unused" style="margin-top:10px" hidden></p>
     </section>
     <section>
       <div class="bar between">
-        <h2 style="margin:0"><label for="template">Request template</label></h2>
+        <h2 style="margin:0"><label for="template">Template</label></h2>
         <div class="bar">
           <label class="pick">Open file<input type="file" id="templateFile" accept=".yaml,.yml,text/yaml"></label>
           <button id="saveTemplate">Save a copy</button>
@@ -126,8 +171,20 @@ dialog .bar { margin-top: 18px; }
       <div id="columns" hidden>
         <div class="chips" id="chips"></div>
       </div>
-      <p class="faint" id="templateHelp" style="margin-top:8px">Write <code>{{column}}</code> for a CSV value and <code>${NAME}</code> for a secret.
+      <p class="faint" id="templateHelp" style="margin-top:8px">The same request as text, for headers, auth and saving. It stays in step with the fields above. Write <code>{{column}}</code> for a CSV value and <code>${NAME}</code> for a secret.
         If the API uses Basic auth, <button class="link" id="addAuth">add a Basic auth section</button>.</p>
+    </section>
+    <section>
+      <h2>Duplicates</h2>
+      <label class="tick" style="margin:0"><input type="checkbox" id="dedupe"> Skip duplicate rows</label>
+      <div id="dedupeOptions" class="nested" hidden>
+        <p style="margin-bottom:4px">Rows are duplicates when they have the same</p>
+        <label class="tick"><input type="radio" name="match" id="matchRequest" checked> finished request</label>
+        <label class="tick"><input type="radio" name="match" id="matchColumns"> values in these columns</label>
+        <div class="picks" id="matchList" role="group" aria-label="Columns to find duplicates by" hidden></div>
+        <label class="tick" style="margin-top:10px"><input type="checkbox" id="ignoreCase"> Ignore upper and lower case</label>
+        <p class="faint">The first row is sent and the rest are skipped.</p>
+      </div>
     </section>
     <section id="secrets" hidden>
       <h2>Secrets</h2>
@@ -135,36 +192,40 @@ dialog .bar { margin-top: 18px; }
       <div id="secretFields"></div>
     </section>
     <section>
+      <h2>Pace</h2>
+      <div class="rate"><label for="rate">At most</label><input type="number" id="rate" min="0" step="any" value="5" aria-describedby="rateHelp"><select id="rateUnit" aria-label="Pace unit"><option value="1">per second</option><option value="60">per minute</option><option value="3600">per hour</option></select></div>
+      <p class="faint" id="rateHelp">Use the API's published limit if it has one. 0 means no limit.</p>
+      <label class="tick"><input type="checkbox" id="slow_down" checked> Slow down if the API says there are too many requests</label>
       <details>
-        <summary>Pace and retries</summary>
+        <summary>Retries and timeouts</summary>
         <div class="pace">
-          <label class="field">Requests per second<input type="number" id="rate" min="0" step="any" value="5"></label>
           <label class="field">Retries per row<input type="number" id="retries" min="0" step="1" value="3"></label>
           <label class="field">Response timeout (seconds)<input type="number" id="timeout" min="1" step="any" value="30"></label>
           <label class="field">Longest retry wait (seconds)<input type="number" id="max_wait" min="0" step="any" value="60"></label>
         </div>
-        <p class="faint">0 requests per second means no limit. Rows are retried only when that can't do something twice.</p>
+        <p class="faint">Rows are retried only when that can't do something twice. "Too many requests" gets up to 8 retries, since nothing was done.</p>
       </details>
     </section>
-    <button class="main" id="checkButton">Check rows</button>
+    <div class="check"><button class="main" id="checkButton">Check rows</button></div>
     </fieldset>
   </div>
 
   <div class="roll">
     <p class="count" id="headline" aria-live="polite">No rows checked yet</p>
-    <p id="subline" class="faint">Choose a CSV and a template, then check the rows. Checking sends nothing.</p>
+    <p id="subline" class="faint">Choose a CSV, set up the request, then check the rows. Checking sends nothing.</p>
     <div class="error" id="mainError" role="alert" hidden></div>
     <div id="marks" class="marks" aria-hidden="true" hidden></div>
     <div id="key" class="key" hidden></div>
 
     <section id="sendArea" hidden>
       <label class="tick" id="skipLabel"><input type="checkbox" id="skip"><span id="skipText"></span></label>
-      <label class="tick" id="repeatLabel"><input type="checkbox" id="skipRepeats"><span id="repeatText"></span></label>
       <button class="main" id="sendButton"></button>
     </section>
 
     <section id="runArea" hidden>
       <div class="bar"><button id="stopButton">Stop</button><span id="retrying" class="faint"></span></div>
+      <p id="paceNow" style="margin:14px 0 6px"></p>
+      <div class="rate"><label for="newRate">Change to</label><input type="number" id="newRate" min="0" step="any"><select id="newRateUnit" aria-label="New pace unit"><option value="1">per second</option><option value="60">per minute</option><option value="3600">per hour</option></select><button id="setRate">Change pace</button></div>
     </section>
 
     <section id="resultArea" hidden>
@@ -179,9 +240,9 @@ dialog .bar { margin-top: 18px; }
     </section>
 
     <section id="repeatArea" hidden>
-      <h2>Repeated rows</h2>
-      <p class="faint">These make exactly the same request as an earlier row.</p>
-      <div class="scroll" tabindex="0" role="region" aria-label="Repeated rows"><table class="list"><tbody id="repeats"></tbody></table></div>
+      <h2>Duplicate rows</h2>
+      <p class="faint" id="repeatText"></p>
+      <div class="scroll" tabindex="0" role="region" aria-label="Duplicate rows"><table class="list"><tbody id="repeats"></tbody></table></div>
     </section>
 
     <section id="rowArea" hidden>
@@ -217,16 +278,22 @@ const $ = id => document.getElementById(id);
 const key = location.hash.slice(1);
 const SHOWN = 200;
 const LABELS = {
-  ready: "Ready", problem: "With problems", repeat: "Repeated", sent_ok: "Succeeded", sent_failed: "Failed",
+  ready: "Ready", problem: "With problems", repeat: "Duplicate", sent_ok: "Succeeded", sent_failed: "Failed",
   skipped: "Skipped", interrupted: "Interrupted", not_sent: "Not sent", waiting: "Waiting",
 };
 const BAD_FIRST = ["interrupted", "sent_failed", "problem", "skipped", "not_sent", "repeat", "ready", "waiting", "sent_ok"];
 
+let source = null;     // the file as chosen: {name, data}
 let csv = null;        // {name, data}
 let check = null;      // the last good check, or null if it no longer matches the inputs
 let page = 0;          // which preview is showing
 let version = 0;       // goes up with every input change, so a slow check can't overwrite newer inputs
 let picks = 0;         // the same, for choosing a CSV
+let columns = [];      // names in the CSV
+let sample = [];       // its first few rows
+let fields = [];       // the JSON fields being shown
+let syncing = null;    // the last update between fields and text, so a check can wait for it
+let syncs = 0;
 let states = [];       // one status per CSV row
 let run = null;        // the run being shown
 let finished = [];     // rows of that run, in order
@@ -285,21 +352,32 @@ function changed() {
 }
 async function useCsv(file) {
   if (!file || $("inputs").disabled) return;
+  let data;
+  try { data = (await readFile(file, "readAsDataURL")).split(",")[1] || ""; }
+  catch (error) { return showError("csvError", error.message); }
+  source = { name: file.name, data };
+  $("header").checked = true;
+  await loadCsv();
+}
+async function loadCsv() {
   changed();
+  const { name, data } = source, header = $("header").checked;
   const mine = ++picks;
   csv = null;
   showError("csvError");
   $("columns").hidden = true;
   $("csvInfo").className = "faint";
-  $("csvInfo").textContent = `Reading ${file.name}`;
+  $("csvInfo").textContent = `Reading ${name}`;
   try {
-    const data = (await readFile(file, "readAsDataURL")).split(",")[1] || "";
-    const info = await call("/api/columns", { csv: data });
+    const info = await call("/api/columns", { csv: data, header });
     if (mine !== picks) return; // another file was chosen meanwhile
-    csv = { name: file.name, data };
+    csv = { name, data, header };
+    columns = info.columns; sample = info.sample;
+    showSample();
+    drawMatchList();
     $("csvPick").textContent = "Choose another";
     $("csvInfo").className = "";
-    $("csvInfo").replaceChildren(el("span", file.name, "name"), ` ${plural(info.rows, "row")}`);
+    $("csvInfo").replaceChildren(el("span", name, "name"), ` ${plural(info.rows, "row")}`);
     $("chips").replaceChildren(...info.columns.map(name => {
       const chip = el("button", name);
       chip.title = `Insert {{${name}}} into the template`;
@@ -307,25 +385,190 @@ async function useCsv(file) {
         const box = $("template");
         box.focus();
         box.setRangeText(`{{${name}}}`, box.selectionStart, box.selectionEnd, "end");
-        changed();
+        textEdited();
       };
       return chip;
     }));
     $("columns").hidden = false;
+    drawFields();
   } catch (error) {
     if (mine !== picks) return;
     $("csvInfo").textContent = "or drop it here";
-    showError("csvError", `${file.name}: ${error.message}`);
+    $("sample").hidden = $("headerHint").hidden = true;
+    columns = []; sample = [];
+    drawFields();
+    showError("csvError", `${name}: ${error.message}`);
   }
 }
 async function useTemplate(file) {
   if (!file || $("inputs").disabled) return;
-  try { $("template").value = await readFile(file, "readAsText"); changed(); showError("mainError"); }
+  try { $("template").value = await readFile(file, "readAsText"); showError("mainError"); textEdited(); }
   catch (error) { showError("mainError", error.message); }
 }
 $("csvFile").onchange = e => { useCsv(e.target.files[0]); e.target.value = ""; };
 $("templateFile").onchange = e => { useTemplate(e.target.files[0]); e.target.value = ""; };
-$("template").oninput = changed;
+$("template").oninput = () => textEdited(300);
+$("header").onchange = () => { if (source) loadCsv(); };
+
+/* Duplicates */
+const matchPicks = () => [...$("matchList").querySelectorAll("input:checked")].map(box => box.value);
+function drawMatchList() {
+  const old = matchPicks();
+  $("matchList").replaceChildren(...columns.map(name => {
+    const label = el("label"), box = el("input");
+    box.type = "checkbox"; box.value = name; box.checked = old.includes(name); box.onchange = changed;
+    label.append(box, name);
+    return label;
+  }));
+}
+function duplicates() {
+  return { skip: $("dedupe").checked, columns: $("matchColumns").checked ? matchPicks() : null, ignore_case: $("ignoreCase").checked };
+}
+$("dedupe").onchange = $("matchRequest").onchange = $("matchColumns").onchange = $("ignoreCase").onchange = () => {
+  $("dedupeOptions").hidden = !$("dedupe").checked;
+  $("matchList").hidden = !$("matchColumns").checked;
+  changed();
+};
+
+function showSample() {
+  const table = el("table"), head = el("tr");
+  head.append(...columns.map(name => el("th", name)));
+  table.append(head, ...sample.map(row => { const tr = el("tr"); tr.append(...row.map(v => el("td", v))); return tr; }));
+  $("sample").replaceChildren(table);
+  $("sample").hidden = false;
+  $("headerHint").hidden = !$("header").checked || !columns.some(name => name.includes("@") || /^[\d.,+-]+$/.test(name));
+}
+
+/* Fields and template text. The text is what gets checked and sent; the fields are a view of it. */
+function textEdited(delay = 0) {
+  changed();
+  const mine = ++syncs;
+  syncing = (async () => {
+    if (delay) await new Promise(r => setTimeout(r, delay));
+    if (mine !== syncs) return syncing;
+    try {
+      const reply = await call("/api/fields", { template: $("template").value });
+      if (mine !== syncs) return syncing;
+      fields = reply.fields;
+      if (document.activeElement !== $("url")) $("url").value = reply.url;
+      $("method").value = reply.method;
+      mapReason(reply.reason);
+    } catch (error) {
+      if (mine !== syncs) return syncing;
+      fields = [];
+      mapReason(`Fix the template text to edit fields here: ${error.message}`);
+    }
+    drawFields();
+    return "";
+  })();
+}
+function mapReason(reason) {
+  mapLocked = !!reason;
+  showError("mapError", reason);
+  $("mapHelp").hidden = $("mapButtons").hidden = mapLocked;
+}
+let mapLocked = false;
+function fieldsEdited(withFields = true) {
+  changed();
+  const mine = ++syncs;
+  syncing = (async () => {
+    await new Promise(r => setTimeout(r, 120));
+    if (mine !== syncs) return syncing;
+    try {
+      const reply = await call("/api/template", {
+        template: $("template").value, method: $("method").value, url: $("url").value.trim(), fields: mapLocked || !withFields ? null : fields,
+      });
+      if (mine !== syncs) return syncing;
+      $("template").value = reply.template;
+      drawUnused();
+      if (!mapLocked) showError("mapError");
+      return "";
+    } catch (error) {
+      if (mine !== syncs) return syncing;
+      if (!mapLocked) showError("mapError", error.message);
+      return error.message; // the text no longer matches the fields, so a check must not go ahead
+    }
+  })();
+}
+$("method").onchange = () => fieldsEdited();
+$("url").oninput = () => fieldsEdited();
+
+const FIXED = "\u0000fixed"; // can't be a column name
+function drawFields() {
+  $("mapHead").hidden = !fields.length;
+  $("addAll").disabled = !columns.length;
+  $("map").replaceChildren(...fields.map((field, i) => {
+    const row = el("li");
+    const from = el("select"), path = el("input"), remove = el("button", "\u00d7", "remove");
+    const option = (value, text) => { const o = el("option", text); o.value = value; return o; };
+    from.append(...columns.map(name => option(name, name)));
+    if (field.column && !columns.includes(field.column)) from.append(option(field.column, columns.length ? `${field.column} (not in the CSV)` : field.column));
+    from.append(option(FIXED, "Same for every row"));
+    from.value = field.column ?? FIXED;
+    from.setAttribute("aria-label", `Value for field ${i + 1}`);
+    from.onchange = () => {
+      const old = field.column;
+      field.column = from.value === FIXED ? null : from.value;
+      if (field.column === null) field.optional = false;
+      if (!field.path || field.path === jsonName(old)) field.path = jsonName(field.column);
+      drawFields(); fieldsEdited();
+      $("map").children[i].querySelector(field.column === null ? ".fixed" : "select").focus();
+    };
+    path.type = "text"; path.className = "path"; path.value = field.path; path.spellcheck = false; path.autocapitalize = "off";
+    path.setAttribute("aria-label", `JSON field ${i + 1}`);
+    path.oninput = () => { field.path = path.value; fieldsEdited(); };
+    remove.setAttribute("aria-label", `Remove ${field.path || "field"}`);
+    remove.onclick = () => { fields.splice(i, 1); drawFields(); fieldsEdited(); ($("map").children[Math.min(i, fields.length - 1)]?.querySelector("select") || $("addField")).focus(); };
+    row.append(from, path, remove);
+    if (field.column === null) {
+      const value = el("input", null, "fixed");
+      value.type = "text"; value.value = field.value; value.placeholder = "Value to send for every row";
+      value.setAttribute("aria-label", `Fixed value for field ${i + 1}`);
+      value.oninput = () => { field.value = value.value; fieldsEdited(); };
+      row.append(value);
+    }
+    const kind = el("select");
+    kind.append(option("", "Send as text"), option("number", "Send as a number"), option("true/false", "Send as true or false"));
+    kind.value = field.kind;
+    kind.setAttribute("aria-label", `Type for field ${i + 1}`);
+    kind.onchange = () => { field.kind = kind.value; fieldsEdited(); };
+    row.append(kind);
+    if (field.column !== null) {
+      const optional = el("label"), box = el("input");
+      box.type = "checkbox"; box.checked = field.optional;
+      box.onchange = () => { field.optional = box.checked; fieldsEdited(); };
+      optional.append(box, "Leave out if empty");
+      row.append(optional);
+    }
+    return row;
+  }));
+  drawUnused();
+}
+function drawUnused() {
+  const text = $("template").value;
+  const used = new Set(fields.map(f => f.column));
+  const left = columns.filter(name => !used.has(name) && !text.includes(`{{${name}}}`));
+  $("unused").hidden = !left.length || mapLocked;
+  $("unused").textContent = `Columns not used: ${left.join(", ")}`;
+}
+const jsonName = column => (column || "").replace(/[.\[\]]+/g, "_");
+function newField(column) {
+  const base = jsonName(column);
+  let path = base;
+  for (let n = 2; base && fields.some(f => f.path === path); n++) path = `${base}_${n}`;
+  return { path, column, value: "", kind: "", optional: false };
+}
+$("addField").onclick = () => {
+  const used = new Set(fields.map(f => f.column));
+  fields.push(newField(columns.find(name => !used.has(name)) ?? columns[0] ?? null));
+  drawFields(); fieldsEdited();
+  $("map").lastChild.querySelector("select").focus();
+};
+$("addAll").onclick = () => {
+  const used = new Set(fields.map(f => f.column));
+  for (const name of columns) if (!used.has(name)) fields.push(newField(name));
+  drawFields(); fieldsEdited();
+};
 for (const [id, use] of [["csvDrop", useCsv], ["template", useTemplate]]) {
   const box = $(id);
   box.ondragover = e => { e.preventDefault(); box.classList.add("over"); };
@@ -345,10 +588,9 @@ function save(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 $("addAuth").onclick = () => {
-  const box = $("template"), auth = "auth:\n  basic:\n    username: ${API_KEY}\n    password: \"\"\n";
-  if (/^auth:/m.test(box.value)) { /* already there: just show it */ }
-  else if (box.value.trim()) { box.value = box.value.trimEnd() + "\n" + auth; changed(); }
-  else { box.value = box.placeholder.replace(/headers:\n.*\n/, auth) + "\n"; changed(); }
+  const box = $("template"), before = box.value, auth = "auth:\n  basic:\n    username: ${API_KEY}\n    password: \"\"\n";
+  if (!/^auth:/m.test(box.value)) box.value = box.value.trim() ? box.value.trimEnd() + "\n" + auth : `method: ${$("method").value}\nurl: ""\n` + auth;
+  if (box.value !== before) textEdited();
   const at = box.value.search(/^auth:/m);
   const name = box.value.indexOf("API_KEY", at);
   box.focus();
@@ -406,12 +648,14 @@ function drawMarks() {
 $("checkButton").onclick = async () => {
   clearRight();
   if (!csv) return headline("Choose a CSV first", "");
-  if (!$("template").value.trim()) { headline("Add a request template first", ""); return $("template").focus(); }
+  const wrong = await syncing;
+  if (wrong) { headline("Rows can't be checked yet", ""); return showError("mainError", wrong); }
+  if (!$("url").value.trim() && !$("template").value.trim()) { headline("Add the request URL first", ""); return $("url").focus(); }
   const mine = version;
   $("checkButton").disabled = true;
   headline("Checking rows", "Checking sends nothing.");
   try {
-    const reply = await call("/api/check", { csv: csv.data, csv_name: csv.name, template: $("template").value, secrets: secretValues() });
+    const reply = await call("/api/check", { csv: csv.data, csv_name: csv.name, header: csv.header, duplicates: duplicates(), template: $("template").value, secrets: secretValues() });
     if (mine !== version) return headline("Inputs changed", "Check the rows again before sending.");
     showSecrets(reply.secrets_needed);
     if (reply.missing_columns.length || reply.secrets_missing.length) {
@@ -439,14 +683,14 @@ function showCheck(reply) {
   for (const r of reply.repeats) states[r.index] = "repeat";
   drawMarks();
   const bad = reply.problems.length;
-  headline(bad ? `${reply.ready.toLocaleString()} of ${plural(states.length, "row")} ready` : `${states.length === 1 ? "The row is" : `All ${states.length.toLocaleString()} rows are`} ready`,
+  headline(bad || toSend() < reply.ready ? `${toSend().toLocaleString()} of ${plural(states.length, "row")} ready to send` : `${states.length === 1 ? "The row is" : `All ${states.length.toLocaleString()} rows are`} ready`,
     reply.ready ? `${reply.method} requests to ${target(reply)}. Nothing has been sent.` : "Nothing has been sent.");
   const repeats = reply.repeats.length;
   listRows("problems", reply.problems, p => p.error);
   listRows("repeats", reply.repeats, r => `Same as line ${r.of}`);
-  $("repeatArea").hidden = $("repeatLabel").hidden = !repeats;
-  $("skipRepeats").checked = false;
-  $("repeatText").textContent = `Skip the ${repeats === 1 ? "row that repeats" : `${repeats.toLocaleString()} rows that repeat`} an earlier request`;
+  $("repeatArea").hidden = !repeats;
+  $("repeatText").textContent = reply.skip_duplicates ? "These will be skipped."
+    : "These make the same request as an earlier row and will be sent too. To send each once, tick Skip duplicate rows and check again.";
   $("problemArea").hidden = !bad;
   $("sendArea").hidden = !reply.ready;
   $("skip").checked = false;
@@ -461,7 +705,7 @@ function listRows(id, items, describe) {
   $(id).replaceChildren(...items.slice(0, SHOWN).map(x => line(`Line ${check.lines[x.index]}`, describe(x))));
   if (items.length > SHOWN) $(id).append(line("", `and ${(items.length - SHOWN).toLocaleString()} more`));
 }
-const toSend = () => check.ready - ($("skipRepeats").checked ? check.repeats.length : 0);
+const toSend = () => check.ready - (check.skip_duplicates ? check.repeats.length : 0);
 function updateSend() {
   $("sendButton").textContent = `Send ${plural(toSend(), "request")}`;
   $("sendButton").disabled = check.problems.length > 0 && !$("skip").checked;
@@ -475,19 +719,21 @@ function showPreview() {
 }
 $("prev").onclick = () => { page--; showPreview(); };
 $("next").onclick = () => { page++; showPreview(); };
-$("skip").onchange = $("skipRepeats").onchange = updateSend;
+$("skip").onchange = updateSend;
 
 /* Send */
 function settings() {
   const out = {};
+  out.slow_down = $("slow_down").checked;
   for (const id of ["rate", "retries", "timeout", "max_wait"]) {
     const value = $(id).valueAsNumber;
     if (!$(id).checkValidity() || Number.isNaN(value)) {
-      $(id).closest("details").open = true; $(id).reportValidity(); $(id).focus();
+      if ($(id).closest("details")) $(id).closest("details").open = true; $(id).reportValidity(); $(id).focus();
       return null;
     }
     out[id] = value;
   }
+  out.rate /= Number($("rateUnit").value);
   return out;
 }
 $("sendButton").onclick = () => {
@@ -498,8 +744,8 @@ $("sendButton").onclick = () => {
   const minutes = pace.rate ? count / pace.rate / 60 : 0;
   const says = [];
   if (check.problems.length) says.push(`${plural(check.problems.length, "row")} with problems will be skipped.`);
-  if (check.repeats.length) says.push(`${plural(check.repeats.length, "repeated row")} will be ${$("skipRepeats").checked ? "skipped" : "sent too"}.`);
-  if (pace.rate) says.push(`At up to ${pace.rate} per second this takes at least ${minutes >= 1 ? plural(Math.round(minutes), "minute") : plural(Math.max(1, Math.ceil(minutes * 60)), "second")}.`);
+  if (check.repeats.length) says.push(`${plural(check.repeats.length, "duplicate row")} will be ${check.skip_duplicates ? "skipped" : "sent too"}.`);
+  if (pace.rate) says.push(`At up to ${$("rate").value} ${$("rateUnit").selectedOptions[0].text} this takes at least ${minutes >= 90 ? `${(minutes / 60).toFixed(1)} hours` : minutes >= 1 ? plural(Math.round(minutes), "minute") : plural(Math.max(1, Math.ceil(minutes * 60)), "second")}.`);
   says.push("Requests that have gone out can't be taken back.");
   $("confirmText").textContent = says.join(" ");
   $("confirmSend").textContent = `Send ${n}`;
@@ -511,7 +757,7 @@ $("confirmSend").onclick = async () => {
   const pace = settings();
   $("sendButton").disabled = true;
   try {
-    const reply = await call("/api/run", { check_id: check.check_id, skip_invalid: $("skip").checked, skip_duplicates: $("skipRepeats").checked, ...pace });
+    const reply = await call("/api/run", { check_id: check.check_id, skip_invalid: $("skip").checked, ...pace });
     showRun(reply.run);
   } catch (error) {
     $("sendButton").disabled = false;
@@ -527,6 +773,7 @@ function showRun(first) {
   $("runArea").hidden = $("rowArea").hidden = false;
   $("stopButton").disabled = false; $("stopButton").textContent = "Stop";
   $("onlyBad").checked = false;
+  $("newRate").value = $("rate").value; $("newRateUnit").value = $("rateUnit").value;
   follow(first);
 }
 async function follow(reply) {
@@ -537,6 +784,8 @@ async function follow(reply) {
     if (reply.events.length || !finished.length) drawRows();
     if (!reply.active && !reply.more) return endRun(counts);
     headline(`Sending: ${finished.length.toLocaleString()} of ${plural(states.length, "row")} done`, `${run.method} requests to ${target(run)}`);
+    $("paceNow").textContent = reply.pace === reply.chosen_pace ? `Pace: ${reply.pace === "no limit" ? reply.pace : `up to ${reply.pace}`}`
+      : `Slowed down for the API's rate limit: ${reply.pace} (you chose ${reply.chosen_pace})`;
     $("retrying").textContent = reply.stopping ? "Finishing the request in progress" : reply.retrying;
     if (reply.stopping) { $("stopButton").disabled = true; $("stopButton").textContent = "Stopping"; }
     for (let ok = false; !ok;) {
@@ -563,6 +812,7 @@ function endRun(counts) {
   const big = run.crash ? "The run ended unexpectedly" : run.interrupted ? "Stopped" : "Done";
   headline(`${big}: ${parts.join(", ")}`, `${run.csv_name}, ${run.method} requests to ${target(run)}. To send again, check the rows again.`);
   if (run.crash) showError("mainError", `${run.crash}\nThe results file has every row finished before this. Rows still waiting are not in it, and the next one may have been sent.`);
+  if (run.slowed) $("subline").textContent += ` The API's rate limit slowed this run. It ended at ${run.pace}.`;
   $("path").textContent = run.path;
   $("resultArea").hidden = false;
 }
@@ -590,10 +840,18 @@ $("stopButton").onclick = async () => {
   try { await call("/api/stop", {}); }
   catch (error) { showError("mainError", error.message); $("stopButton").disabled = false; $("stopButton").textContent = "Stop"; }
 };
+$("setRate").onclick = async () => {
+  const value = $("newRate").valueAsNumber;
+  if (!$("newRate").checkValidity() || Number.isNaN(value)) return $("newRate").reportValidity();
+  try { await call("/api/rate", { rate: value / Number($("newRateUnit").value) }); }
+  catch (error) { showError("mainError", error.message); }
+};
 $("download").onclick = async () => {
   try { save(await call("/api/results"), run.path.split(/[\\/]/).pop()); }
   catch (error) { showError("mainError", error.message); }
 };
+
+drawFields();
 
 /* If the page was reloaded, pick up the run where it is. */
 (async () => {

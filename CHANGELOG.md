@@ -6,8 +6,22 @@
   only to your own computer
 - Basic auth: an `auth` section in the template takes a username and an
   optional password, for APIs that use the API key as the username
-- `--skip-duplicates`: when several rows make exactly the same request, send
-  only the first. The check points out repeats either way
+- `--skip-duplicates`: send only the first of each set of matching rows. Match
+  on the whole request or on chosen columns (`--match-on`), and optionally
+  `--ignore-case`. The check points out repeated requests either way
+- Map CSV columns to JSON fields on the page, including nested fields and lists
+- `{{column | number}}`, `{{column | true/false}}` and `{{column | optional}}`
+- `--no-header` for files whose first line is data
+- Fixed: `{{First Name}}` and other column names with spaces were sent as
+  literal text instead of being filled in
+- Fixed: `${NAME}` inside a CSV cell was replaced with that environment
+  variable. Cells are now always sent as they are
+- `--rate` takes units, like `100/min` or `1000/hour`
+- Slows down by itself when the API answers that there are too many requests,
+  then carefully speeds up again (`--fixed-rate` turns this off). The page can
+  change the pace during a run
+- `429 Too Many Requests` gets up to 8 retries, so rows do not fail while a
+  limit resets
 - A CSV or template that is not UTF-8 text now gets a clear error instead of a
   crash
 

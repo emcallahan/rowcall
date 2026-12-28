@@ -9,7 +9,13 @@ A template is a small YAML file:
     body:
       email: "{{email}}"
 
-{{column}} is filled in from the CSV row. ${NAME} is filled in from an
+{{column}} is filled in from the CSV row. As a whole JSON value it can also say
+what kind of value it is, and that it may be left out:
+
+    age: "{{age | number}}"                 # 42, not "42"
+    subscribed: "{{opted in | true/false}}"
+    phone: "{{phone | optional}}"           # no "phone" at all if the cell is empty
+ ${NAME} is filled in from an
 environment variable, so secrets never live in the template or the CSV.
 
 For APIs that use HTTP Basic auth, an `auth` section builds the header:
@@ -24,6 +30,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,14 +42,56 @@ import yaml
 ALLOWED_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 ALLOWED_KEYS = {"method", "url", "headers", "auth", "body"}
 
-COLUMN_PATTERN = re.compile(r"\{\{\s*([^{}\s]+)\s*\}\}")
+COLUMN_PATTERN = re.compile(r"\{\{[ \t]*([^{}\s](?:[^{}\r\n]*[^{}\s])?)[ \t]*\}\}")
 ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+EITHER_PATTERN = re.compile(f"{COLUMN_PATTERN.pattern}|{ENV_PATTERN.pattern}")
+NUMBER_PATTERN = re.compile(r"-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?")
+
+NUMBER = "number"
+TRUE_FALSE = "true/false"
+OPTIONAL = "optional"
+TRUE_WORDS = {"true", "yes", "y", "1"}
+FALSE_WORDS = {"false", "no", "n", "0"}
 
 SECRET_MASK = "****"
 
 
 class TemplateError(Exception):
     """Raised when a template is invalid or cannot be rendered for a row."""
+
+
+@dataclass(frozen=True)
+class ColumnRef:
+    """What is inside {{ }}: a column name, then any of number, true/false and optional."""
+
+    name: str
+    kind: str = ""  # "" for text, NUMBER, or TRUE_FALSE
+    optional: bool = False
+
+    @classmethod
+    def parse(cls, inside: str) -> "ColumnRef":
+        name, kind, optional = inside.strip(), "", False
+        while "|" in name:
+            before, _, word = name.rpartition("|")
+            word = word.strip().lower()
+            if not before.strip():
+                break
+            if word == OPTIONAL and not optional:
+                optional = True
+            elif word in (NUMBER, TRUE_FALSE) and not kind:
+                kind = word
+            else:
+                break  # part of the column name
+            name = before.strip()
+        return cls(name, kind, optional)
+
+    def __str__(self) -> str:
+        words = [self.name] + ([self.kind] if self.kind else []) + ([OPTIONAL] if self.optional else [])
+        return "{{" + " | ".join(words) + "}}"
+
+    @property
+    def plain(self) -> bool:
+        return not self.kind and not self.optional
 
 
 @dataclass
@@ -69,10 +118,7 @@ class RequestTemplate:
     def columns(self) -> set[str]:
         """Every CSV column name the template refers to."""
         found: set[str] = set()
-        _walk_strings([self.url, self.headers, self.body], lambda s: found.update(COLUMN_PATTERN.findall(s)))
-        # Header names can hold placeholders too.
-        for name in self.headers:
-            found.update(COLUMN_PATTERN.findall(name))
+        _walk_strings([self.url, self.headers, self.body], lambda s: found.update(r.name for r in _refs(s)))
         return found
 
     def env_vars(self) -> set[str]:
@@ -155,12 +201,67 @@ def parse_template(raw: Any) -> RequestTemplate:
     body = raw.get("body")
     if body is not None and not isinstance(body, (str, dict, list)):
         raise TemplateError("'body' must be text, a mapping, or a list")
+    _check_body(body)
+    _walk_strings([url, headers], _need_plain)
 
     auth = _parse_auth(raw["auth"]) if "auth" in raw else None
     if auth and _has_header(headers, "Authorization"):
         raise TemplateError("use either 'auth' or an Authorization header, not both")
 
     return RequestTemplate(method=method, url=url.strip(), headers=headers, body=body, auth=auth)
+
+
+def _refs(text: str) -> list[ColumnRef]:
+    return [ColumnRef.parse(inside) for inside in COLUMN_PATTERN.findall(text)]
+
+
+def _need_plain(text: str) -> None:
+    for ref in _refs(text):
+        if not ref.plain:
+            raise TemplateError(f"{ref} only works as a whole JSON value, like  field: \"{ref}\"")
+
+
+def _check_body(body: Any) -> None:
+    def check(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                _need_plain(str(key))
+                check(item)
+        elif isinstance(value, list):
+            for item in value:
+                check(item)
+        elif isinstance(value, str):
+            if not COLUMN_PATTERN.fullmatch(value):
+                _need_plain(value)
+        elif isinstance(value, float) and not math.isfinite(value):
+            raise TemplateError(f"{value} cannot be sent as JSON")
+        elif value is not None and not isinstance(value, (bool, int, float)):
+            # YAML turns an unquoted 2026-01-31 into a date, which JSON does not have.
+            raise TemplateError(f"put quotes around {value} in the body so it is sent as text")
+
+    if isinstance(body, str):
+        _need_plain(body)
+    else:
+        check(body)
+
+
+def convert(text: str, kind: str) -> Any:
+    """Turn text into the JSON value `kind` asks for. Raises ValueError if it is not one."""
+    if kind == NUMBER:
+        # Strict on purpose: "007" is probably an ID, and "1,000" could mean two things.
+        if not NUMBER_PATTERN.fullmatch(text):
+            raise ValueError("is not a number")
+        value = int(text) if re.fullmatch(r"-?\d+", text) else float(text)
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("is too large a number")
+        return value
+    if kind == TRUE_FALSE:
+        if text.lower() in TRUE_WORDS:
+            return True
+        if text.lower() in FALSE_WORDS:
+            return False
+        raise ValueError("is not true or false")
+    return text
 
 
 def _parse_auth(raw: Any) -> BasicAuth:
@@ -182,6 +283,9 @@ def _parse_auth(raw: Any) -> BasicAuth:
     return BasicAuth(username, password)
 
 
+_LEFT_OUT = object()  # stands in for an optional value whose cell is empty
+
+
 def render(
     template: RequestTemplate,
     row: Mapping[str, str],
@@ -195,25 +299,42 @@ def render(
     replaced with **** so the result is safe to print.
     """
 
+    def cell(ref: ColumnRef) -> str:
+        if ref.name not in row:
+            raise TemplateError(f"unknown column '{ref.name}'")
+        value = (row[ref.name] or "").strip()
+        if value == "" and not ref.optional:
+            raise TemplateError(f"column '{ref.name}' is empty")
+        return value
+
     def fill(text: str, url_encode: bool = False) -> str:
-        def column_value(match: re.Match) -> str:
-            name = match.group(1)
-            if name not in row:
-                raise TemplateError(f"unknown column '{name}'")
-            value = (row[name] or "").strip()
-            if value == "":
-                raise TemplateError(f"column '{name}' is empty")
+        def replace(match: re.Match) -> str:
+            if match.group(1) is None:
+                return _env_value(match.group(2), env, mask_secrets)
+            value = cell(ColumnRef.parse(match.group(1)))
             return quote(value, safe="") if url_encode else value
 
-        return _fill_env(COLUMN_PATTERN.sub(column_value, text), env, mask_secrets)
+        # One pass, so ${NAME} inside a CSV cell is ordinary text and never becomes a secret.
+        return EITHER_PATTERN.sub(replace, text)
 
     def fill_any(value: Any) -> Any:
         if isinstance(value, str):
-            return fill(value)
+            whole = COLUMN_PATTERN.fullmatch(value)
+            if not whole:
+                return fill(value)
+            ref = ColumnRef.parse(whole.group(1))
+            text = cell(ref)
+            if text == "":
+                return _LEFT_OUT
+            try:
+                return convert(text, ref.kind)
+            except ValueError as exc:
+                raise TemplateError(f"column '{ref.name}' {exc}: {text[:80]}") from None
         if isinstance(value, dict):
-            return {fill(str(k)): fill_any(v) for k, v in value.items()}
+            filled = ((fill(str(k)), fill_any(v)) for k, v in value.items())
+            return {k: v for k, v in filled if v is not _LEFT_OUT}
         if isinstance(value, list):
-            return [fill_any(v) for v in value]
+            return [v for v in map(fill_any, value) if v is not _LEFT_OUT]
         return value
 
     url = fill(template.url, url_encode=True)
@@ -221,7 +342,7 @@ def render(
     if template.auth:
         token = template.auth.encoded(env)
         headers["Authorization"] = f"Basic {SECRET_MASK if mask_secrets else token}"
-    body = fill_any(template.body)
+    body = fill(template.body) if isinstance(template.body, str) else fill_any(template.body)
 
     if isinstance(body, (dict, list)) and not _has_header(headers, "Content-Type"):
         headers["Content-Type"] = "application/json"
@@ -230,13 +351,13 @@ def render(
 
 
 def _fill_env(text: str, env: Mapping[str, str], mask_secrets: bool = False) -> str:
-    def env_value(match: re.Match) -> str:
-        name = match.group(1)
-        if name not in env or env[name] == "":
-            raise TemplateError(f"environment variable {name} is not set")
-        return SECRET_MASK if mask_secrets else env[name]
+    return ENV_PATTERN.sub(lambda match: _env_value(match.group(1), env, mask_secrets), text)
 
-    return ENV_PATTERN.sub(env_value, text)
+
+def _env_value(name: str, env: Mapping[str, str], mask_secrets: bool) -> str:
+    if name not in env or env[name] == "":
+        raise TemplateError(f"environment variable {name} is not set")
+    return SECRET_MASK if mask_secrets else env[name]
 
 
 def _has_header(headers: Mapping[str, str], name: str) -> bool:

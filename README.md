@@ -40,11 +40,14 @@ to send and where, and waits for you to type `yes` (or pass `--yes`).
 rowcall ui
 ```
 
-This opens a page where you choose a CSV, write or open a template, check the
-rows, and send them. It follows the same rules as the command line.
+This opens a page where you choose a CSV, pick which columns to send and where
+each one goes in the JSON, check the rows, and send them. It follows the same
+rules as the command line.
 
 ![The rowcall page after a check, with two problem rows](docs/ui.png)
 
+- The fields you map and the template text are two views of the same request.
+  Save the template and it works with `rowcall run` too.
 - It runs only on your computer. The address has a random key in it, so other
   websites cannot use it.
 - Secrets come from environment variables. If one is not set, the page asks
@@ -59,27 +62,37 @@ rows, and send them. It follows the same rules as the command line.
 - **Every row is checked first.** If any row has a problem (for example an
   empty value), nothing is sent until you fix it, or pass `--skip-invalid` to
   send only the good rows.
-- **Repeated rows are pointed out.** If several rows would make exactly the
-  same request, the check says so. Pass `--skip-duplicates` to send only the
-  first of each. The comparison is on the finished request, so columns the
-  template does not use make no difference.
+- **Duplicates are pointed out.** If several rows would make exactly the same
+  request, the check says so. See [Duplicates](#duplicates) to skip them.
 - **You confirm before anything is sent.**
 - **Secrets stay secret.** They come from environment variables, are masked in
   previews, and are replaced with `****` if an API echoes them back.
 - **Results are written as each row finishes**, so if a run is interrupted you
   still know exactly which rows went through. Existing results files are never
   overwritten.
-- **It goes at a polite pace.** At most 5 requests per second by default
-  (`--rate`), retries included.
+- **It goes at a polite pace, and slows down when asked.** At most 5 requests
+  per second by default, retries included. See [Pace](#pace).
 - **It retries only when retrying cannot do something twice.** See below.
 - **Ctrl+C stops cleanly.** Every row still ends up in the results file: the
   one in progress is marked `interrupted` (check whether it went through) and
   the rest are marked `not_sent`.
 
+## Pace
+
+Set the fastest pace with `--rate`, in whatever unit the API uses: `--rate 5`
+(per second), `--rate 100/min`, or `--rate 1000/hour`. `--rate 0` means no limit.
+
+If the API answers `429 Too Many Requests` (or `503` with a `Retry-After`),
+rowcall halves its pace and tries that row again. After 20 good answers in a row
+it speeds up a little, staying below the pace that hit the limit and never
+going above `--rate`. Pass `--fixed-rate` to turn this off.
+
+On the page you can also change the pace while a run is going.
+
 ## Retries
 
 A failed request is retried (up to `--retries`, default 3) only when that is
-safe:
+safe. `429` gets up to 8 retries, so rows do not fail while a limit resets:
 
 | What happened | Retried? | Why |
 |---------------|----------|-----|
@@ -91,6 +104,21 @@ safe:
 rowcall waits as long as the server's `Retry-After` header asks. Otherwise it
 waits 1s, 2s, 4s, and so on. If the server asks for a wait longer than
 `--max-wait` (default 60 seconds), rowcall gives up on that row and says why.
+
+## Duplicates
+
+`--skip-duplicates` sends only the first of each set of matching rows and marks
+the rest as skipped in the results file. You choose what counts as a match:
+
+| Options | Rows match when |
+|---------|-----------------|
+| `--skip-duplicates` | the finished request is the same, so columns the template does not use make no difference |
+| `--skip-duplicates --match-on email` | they have the same `email` |
+| `--skip-duplicates --match-on email --match-on region` | they have the same `email` and `region` |
+
+Add `--ignore-case` to any of these to treat `Ann@example.com` and
+`ann@example.com` as the same. Rows that are blank in every matched column are
+never treated as duplicates, and rows with problems are not compared.
 
 ## Results file
 
@@ -118,6 +146,12 @@ body:
 ```
 
 - `{{column}}` is filled in from the CSV row. Values in the URL are URL-encoded.
+- `{{column | number}}` sends `42` instead of `"42"`, and
+  `{{column | true/false}}` sends `true` or `false`. A cell that does not fit is
+  reported as a problem.
+- `{{column | optional}}` leaves the field out when the cell is empty. It can be
+  combined, as in `{{age | number | optional}}`. These work for whole JSON
+  values, not inside longer text.
 - `${NAME}` is filled in from an environment variable, so secrets never live
   in the template or the CSV.
 - For HTTP Basic auth, use an `auth` section instead of an `Authorization`
@@ -126,6 +160,11 @@ body:
 - A row with an empty value for a column the template uses is reported as a
   problem instead of being sent, so `DELETE /users/{{id}}` can never become
   `DELETE /users/`.
+
+### Files without column names
+
+If the first line of the CSV is data, pass `--no-header` (or untick the box on
+the page) and use `{{column_1}}`, `{{column_2}}`, and so on.
 
 ### Basic auth
 
@@ -166,7 +205,6 @@ the key is: in previews, on screen, and in the results file.
 
 ## Later (not in version 1)
 
-- Typed values in JSON bodies (today every `{{column}}` becomes a string)
 - Resume a run from its results file
 - OAuth sign-in flows, pagination, GraphQL, scheduling
 

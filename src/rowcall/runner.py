@@ -15,7 +15,7 @@ import requests
 
 from .csvio import CsvData, Row
 from .results import ResultsWriter
-from .retry import RateLimiter, RetryingSender, RetryPolicy
+from .retry import OnRetry, RateLimiter, RetryingSender, RetryPolicy
 from .sender import SendResult, send
 from .template import RenderedRequest, RequestTemplate, TemplateError, render
 
@@ -33,14 +33,14 @@ class CheckedRow:
     request: RenderedRequest | None  # real values, used for sending
     preview: RenderedRequest | None  # secrets masked, safe to print
     problem: str = ""
-    duplicate_of: int | None = None  # line of the first row that makes exactly the same request
+    duplicate_of: int | None = None  # line of the first row this one matches (see Matching)
 
     def skip_reason(self, skip_duplicates: bool) -> str:
         """Why this row will not be sent, or "" if it will be."""
         if self.problem:
             return self.problem
         if skip_duplicates and self.duplicate_of is not None:
-            return f"same request as line {self.duplicate_of}"
+            return f"duplicate of line {self.duplicate_of}"
         return ""
 
 
@@ -60,6 +60,25 @@ class RunSummary:
     interrupted: bool = False
 
 
+@dataclass(frozen=True)
+class Matching:
+    """When two rows count as duplicates."""
+
+    columns: tuple[str, ...] = ()  # compare these cells; none means compare the finished request
+    ignore_case: bool = False
+
+    def key(self, row: Row, request: RenderedRequest) -> bytes | None:
+        """The same for rows that match. None if there is nothing to compare."""
+        if self.columns:
+            parts: list = [row.values[name].strip() for name in self.columns]
+            if not any(parts):
+                return None  # rows that are blank in every chosen column are not duplicates of each other
+        else:
+            parts = [request.method, request.url, request.headers, request.body]
+        text = json.dumps(parts, ensure_ascii=False, default=str)
+        return hashlib.sha256((text.casefold() if self.ignore_case else text).encode("utf-8")).digest()
+
+
 @dataclass
 class RunSettings:
     rate: float = 5.0
@@ -67,9 +86,12 @@ class RunSettings:
     max_wait: float = 60.0
     timeout: float = 30.0
     skip_duplicates: bool = False
+    slow_down: bool = True  # go slower when the server says there are too many requests
 
 
-def check_rows(template: RequestTemplate, data: CsvData, env: Mapping[str, str]) -> list[CheckedRow]:
+def check_rows(
+    template: RequestTemplate, data: CsvData, env: Mapping[str, str], matching: Matching = Matching()
+) -> list[CheckedRow]:
     checked: list[CheckedRow] = []
     first_line: dict[bytes, int] = {}
     for row in data.rows:
@@ -79,14 +101,10 @@ def check_rows(template: RequestTemplate, data: CsvData, env: Mapping[str, str])
         except TemplateError as exc:
             checked.append(CheckedRow(row, None, None, str(exc)))
             continue
-        first = first_line.setdefault(_fingerprint(request), row.line)
+        key = matching.key(row, request)
+        first = row.line if key is None else first_line.setdefault(key, row.line)
         checked.append(CheckedRow(row, request, preview, duplicate_of=None if first == row.line else first))
     return checked
-
-
-def _fingerprint(request: RenderedRequest) -> bytes:
-    parts = [request.method, request.url, request.headers, request.body]
-    return hashlib.sha256(json.dumps(parts, default=str).encode("utf-8")).digest()
 
 
 def default_results_path(csv_path: str) -> Path:
@@ -99,10 +117,12 @@ def run_rows(
     writer: ResultsWriter,
     settings: RunSettings,
     on_row: Callable[[RowOutcome], None],
-    on_retry: Callable[[int, SendResult, float], None] | None = None,
+    on_retry: OnRetry | None = None,
+    on_slower: Callable[[float], None] | None = None,
     before_row: Callable[[], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     send_fn: Callable[..., SendResult] = send,
+    limiter: RateLimiter | None = None,
 ) -> RunSummary:
     """Send every ready row in order, recording each one before reporting it.
 
@@ -110,6 +130,7 @@ def run_rows(
     still written to the results file.
     """
     summary = RunSummary()
+    limiter = limiter or RateLimiter(settings.rate, sleep=sleep, slow_down=settings.slow_down)
 
     def record(index: int, outcome: str, error: str = "", result: SendResult | None = None, attempts=None) -> None:
         row = checked[index].row
@@ -129,9 +150,10 @@ def run_rows(
         sender = RetryingSender(
             send_fn=lambda request: send_fn(request, session, settings.timeout),
             policy=RetryPolicy(max_retries=settings.retries, max_wait=settings.max_wait),
-            limiter=RateLimiter(settings.rate, sleep=sleep),
+            limiter=limiter,
             sleep=sleep,
             on_retry=on_retry,
+            on_slower=on_slower,
         )
         recorded = 0  # how many rows are in the results file
         try:

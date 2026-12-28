@@ -3,6 +3,7 @@
 import base64
 import csv
 import io
+import json
 import os
 import threading
 import time
@@ -114,13 +115,24 @@ def test_problem_rows_block_sending_unless_skipped(ui, server):
 def test_repeats_are_reported_and_skipped_only_if_asked(ui, server):
     for skip, sent in ((False, 3), (True, 2)):
         server.received.clear()
-        check = ui.call("/api/check", inputs(server, [("1", "a"), ("2", "b"), ("1", "a")])).json()
+        check = ui.call("/api/check", inputs(server, [("1", "a"), ("2", "b"), ("1", "a")], duplicates={"skip": skip})).json()
         assert check["repeats"] == [{"index": 2, "of": 2}]
-        ui.call("/api/run", {"check_id": check["check_id"], "rate": 0, "skip_duplicates": skip})
+        ui.call("/api/run", {"check_id": check["check_id"], "rate": 0})
         run = wait_for(ui)
         assert len(server.received) == sent
         ui.app.run = None  # both runs can land in the same second
         os.remove(run["path"])
+
+
+def test_duplicates_by_column_ignoring_case(ui, server):
+    rows = [("1", "a@x.com"), ("2", "A@x.com"), ("3", "b@x.com")]
+    wanted = {"skip": True, "columns": ["name"], "ignore_case": True}
+    check = ui.call("/api/check", inputs(server, rows, duplicates=wanted)).json()
+    assert check["repeats"] == [{"index": 1, "of": 2}]
+    ui.call("/api/run", {"check_id": check["check_id"], "rate": 0})
+    assert [r["rowcall_outcome"] for r in saved(wait_for(ui))] == ["sent_ok", "skipped", "sent_ok"]
+    for bad in ([], ["nope"]):
+        assert ui.call("/api/check", inputs(server, rows, duplicates={"skip": True, "columns": bad})).status_code == 400
 
 
 def test_entered_secret_is_used_and_hidden(ui, server):
@@ -168,6 +180,43 @@ def test_stop_while_waiting_to_retry_marks_row_interrupted(ui, server):
     assert ui.call("/api/run", {"check_id": check["check_id"]}).status_code == 409
     ui.call("/api/stop", {})
     assert [r["rowcall_outcome"] for r in saved(wait_for(ui))] == ["interrupted", "not_sent"]
+
+
+def test_no_header_and_sample(ui, server):
+    content = base64.b64encode(b"1,a\n2,b\n").decode()
+    found = ui.call("/api/columns", {"csv": content, "header": False}).json()
+    assert found == {"columns": ["column_1", "column_2"], "rows": 2, "sample": [["1", "a"], ["2", "b"]]}
+    template = f"url: {server.base_url}/{{{{column_1}}}}"
+    assert ui.call("/api/check", {"csv": content, "header": False, "template": template}).json()["lines"] == [1, 2]
+
+
+def test_mapped_fields_become_the_json_that_is_sent(ui, server):
+    fields = [
+        {"path": "person.id", "column": "id", "kind": "number"},
+        {"path": "person.names[0]", "column": "name", "optional": True},
+        {"path": "source", "column": None, "value": "csv"},
+    ]
+    reply = ui.call("/api/template", {"template": "", "method": "POST", "url": f"{server.base_url}/x", "fields": fields}).json()
+    assert [f["path"] for f in ui.call("/api/fields", reply).json()["fields"]] == [f["path"] for f in fields]
+    check = ui.call("/api/check", {**inputs(server, [("1", "a"), ("2", "")]), **reply}).json()
+    ui.call("/api/run", {"check_id": check["check_id"], "rate": 0})
+    wait_for(ui)
+    assert [json.loads(r["body"]) for r in server.received] == [
+        {"person": {"id": 1, "names": ["a"]}, "source": "csv"},
+        {"person": {"id": 2, "names": []}, "source": "csv"},
+    ]
+    assert ui.call("/api/template", {"fields": "nope"}).status_code == 400
+
+
+def test_slows_down_and_pace_can_be_changed_during_a_run(ui, server):
+    check = ui.call("/api/check", inputs(server, [(str(n), "a") for n in range(3)], path="/flaky/{{id}}")).json()
+    ui.call("/api/run", {"check_id": check["check_id"], "rate": 100})
+    run = wait_for(ui, lambda run: run["slowed"])
+    assert run["pace"] != run["chosen_pace"] == "100 per second"
+    ui.call("/api/rate", {"rate": 50})
+    assert ui.call("/api/rate", {"rate": -1}).status_code == 400
+    assert wait_for(ui, lambda run: not run["active"] or run["chosen_pace"] == "50 per second")
+    ui.call("/api/stop", {})
 
 
 def test_missing_column_is_named(ui, server):

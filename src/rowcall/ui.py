@@ -23,10 +23,12 @@ from pathlib import Path
 from typing import Any, Mapping, TextIO
 from urllib.parse import parse_qs, urlparse
 
+from . import mapping
 from .csvio import CsvData, CsvError, parse_csv
 from .results import ResultsWriter
 from .runner import (
     CheckedRow,
+    Matching,
     RowOutcome,
     RunSettings,
     RunSummary,
@@ -35,11 +37,13 @@ from .runner import (
     default_results_path,
     run_rows,
 )
+from .retry import RateLimiter, describe_rate
 from .sender import SendResult
 from .template import TemplateError, parse_template_text
 
 MAX_UPLOAD = 200 * 1024 * 1024
 MAX_PREVIEWS = 50
+SAMPLE_ROWS = 3
 MAX_EVENTS_PER_REPLY = 2000
 RESPONSE_SHOWN = 300
 
@@ -71,6 +75,7 @@ class Check:
     data: CsvData
     rows: list[CheckedRow]
     secrets: list[str]
+    skip_duplicates: bool
 
     @property
     def problems(self) -> int:
@@ -84,6 +89,7 @@ class Run:
     path: Path
     writer: ResultsWriter
     settings: RunSettings
+    limiter: RateLimiter | None = None
     events: list[dict] = field(default_factory=list)
     retrying: str = ""
     summary: RunSummary | None = None
@@ -108,7 +114,24 @@ class App:
 
     def read_columns(self, body: dict) -> dict:
         data = _csv_from(body)
-        return {"columns": data.columns, "rows": len(data.rows)}
+        sample = [[row.values[name][:200] for name in data.columns] for row in data.rows[:SAMPLE_ROWS]]
+        return {"columns": data.columns, "rows": len(data.rows), "sample": sample}
+
+    def read_fields(self, body: dict) -> dict:
+        try:
+            return mapping.describe(str(body.get("template") or ""))
+        except TemplateError as exc:
+            raise UiError(str(exc)) from None
+
+    def write_fields(self, body: dict) -> dict:
+        fields = body.get("fields")
+        if fields is not None and not (isinstance(fields, list) and all(isinstance(f, dict) for f in fields)):
+            raise UiError("Bad request.")
+        text = str(body.get("template") or "")
+        try:
+            return {"template": mapping.rewrite(text, str(body.get("method")), str(body.get("url") or ""), fields)}
+        except TemplateError as exc:
+            raise UiError(str(exc)) from None
 
     def check_inputs(self, body: dict) -> dict:
         # Whatever was checked before no longer matches the page.
@@ -143,7 +166,8 @@ class App:
             secrets = template.secret_values(env)
         except TemplateError as exc:
             raise UiError(str(exc)) from None
-        rows = check_rows(template, data, env)
+        skip, matching = _duplicates(body, data)
+        rows = check_rows(template, data, env, matching)
         ready = [item for item in rows if not item.problem]
         check = Check(
             id=random_secrets.token_hex(8),
@@ -154,6 +178,7 @@ class App:
             data=data,
             rows=rows,
             secrets=secrets,
+            skip_duplicates=skip,
         )
         with self.lock:
             self.check = check
@@ -165,6 +190,7 @@ class App:
             lines=[item.row.line for item in rows],
             ready=len(ready),
             problems=[{"index": i, "error": item.problem} for i, item in enumerate(rows) if item.problem],
+            skip_duplicates=skip,
             repeats=[{"index": i, "of": item.duplicate_of} for i, item in enumerate(rows) if item.duplicate_of is not None],
             previews=[_preview(item) for item in ready[:MAX_PREVIEWS]],
         )
@@ -172,11 +198,11 @@ class App:
 
     def start(self, body: dict) -> dict:
         settings = _settings(body)
-        settings.skip_duplicates = body.get("skip_duplicates") is True
         with self.lock:
             if self.run and self.run.active:
                 raise UiError("A run is already in progress.", 409)
             check = self.check
+            settings.skip_duplicates = bool(check and check.skip_duplicates)
             if check is None or body.get("check_id") != check.id:
                 raise UiError("The rows need to be checked again before sending.", 409)
             if check.problems and body.get("skip_invalid") is not True:
@@ -193,23 +219,22 @@ class App:
             # A check can be sent once. A second click or tab cannot repeat it.
             self.check = None
             run = Run(random_secrets.token_hex(8), check, path, writer, settings)
+            run.limiter = RateLimiter(
+                settings.rate, sleep=lambda s: _sleep(run, s), slow_down=settings.slow_down, nap=0.25
+            )
             self.run = run
             run.thread = threading.Thread(target=self._work, args=(run,), name="rowcall-run")
             run.thread.start()
         return self.state(run.id, 0)
 
     def _work(self, run: Run) -> None:
-        def sleep(seconds: float) -> None:
-            if run.stop.wait(seconds):
-                raise StopRequested
-
         def before_row() -> None:
             if run.stop.is_set():
                 raise StopRequested
 
-        def on_retry(attempt: int, result: SendResult, delay: float) -> None:
+        def on_retry(attempt: int, most: int, result: SendResult, delay: float) -> None:
             reason = run.writer.redact(result.error)
-            run.retrying = f"{reason}. Retrying in {delay:g}s (retry {attempt} of {run.settings.retries})"
+            run.retrying = f"{reason}. Retrying in {delay:g}s (retry {attempt} of {most})"
 
         def on_row(done: RowOutcome) -> None:
             event: dict[str, Any] = {
@@ -236,7 +261,8 @@ class App:
                     on_row=on_row,
                     on_retry=on_retry,
                     before_row=before_row,
-                    sleep=sleep,
+                    sleep=lambda seconds: _sleep(run, seconds),
+                    limiter=run.limiter,
                 )
             run.summary = summary
         except Exception as exc:  # shown on the page, which would otherwise wait forever
@@ -255,6 +281,9 @@ class App:
             "stopping": active and run.stop.is_set(),
             "retrying": run.retrying,
             "crash": run.crash,
+            "pace": describe_rate(run.limiter.per_second),
+            "chosen_pace": describe_rate(run.limiter.chosen),
+            "slowed": run.limiter.slowed,
             "interrupted": bool(run.summary and run.summary.interrupted),
             "total": len(run.check.rows),
             "events": events,
@@ -273,6 +302,12 @@ class App:
     def request_stop(self) -> dict:
         if self.run and self.run.active:
             self.run.stop.set()
+        return {}
+
+    def change_rate(self, body: dict) -> dict:
+        rate = _number(body, "rate", "The pace", 0)
+        if self.run and self.run.active:
+            self.run.limiter.set_rate(rate)
         return {}
 
     def results(self) -> tuple[str, bytes]:
@@ -298,12 +333,25 @@ def _csv_from(body: dict) -> CsvData:
     except (binascii.Error, TypeError, ValueError):
         raise UiError("The CSV did not arrive intact. Choose the file again.") from None
     try:
-        data = parse_csv(content)
+        data = parse_csv(content, header=body.get("header") is not False)
     except CsvError as exc:
         raise UiError(str(exc)) from None
     if not data.rows:
-        raise UiError("The CSV has column names but no data rows.")
+        raise UiError("The CSV has column names but no data rows. If its first row is data, untick the box for column names.")
     return data
+
+
+def _duplicates(body: dict, data: CsvData) -> tuple[bool, Matching]:
+    wanted = body.get("duplicates")
+    if not isinstance(wanted, dict) or wanted.get("skip") is not True:
+        return False, Matching()
+    names = wanted.get("columns")
+    if names is not None:
+        if not isinstance(names, list) or not names:
+            raise UiError("Choose at least one column to find duplicates by, or compare the whole request.")
+        if any(name not in data.columns for name in names):
+            raise UiError("A column chosen for finding duplicates isn't in the CSV.")
+    return True, Matching(tuple(names or ()), wanted.get("ignore_case") is True)
 
 
 def _file_name(name: str) -> str:
@@ -312,22 +360,28 @@ def _file_name(name: str) -> str:
     return "".join(c if c.isalnum() or c in " ._-" else "_" for c in name)[:100] or "data.csv"
 
 
+def _sleep(run: Run, seconds: float) -> None:
+    if run.stop.wait(seconds):
+        raise StopRequested
+
+
+def _number(body: dict, key: str, label: str, fallback: float) -> float:
+    value = body.get(key, fallback)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise UiError(f"{label} must be a number, 0 or higher.")
+    if value > 86400:
+        raise UiError(f"{label} is too large.")
+    return value
+
+
 def _settings(body: dict) -> RunSettings:
     default = RunSettings()
-
-    def number(key: str, label: str, fallback: float) -> float:
-        value = body.get(key, fallback)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-            raise UiError(f"{label} must be a number, 0 or higher.")
-        if value > 86400:
-            raise UiError(f"{label} is too large.")
-        return value
-
     settings = RunSettings(
-        rate=number("rate", "Requests per second", default.rate),
-        retries=int(number("retries", "Retries", default.retries)),
-        max_wait=number("max_wait", "Longest retry wait", default.max_wait),
-        timeout=number("timeout", "Response timeout", default.timeout),
+        rate=_number(body, "rate", "The pace", default.rate),
+        retries=int(_number(body, "retries", "Retries", default.retries)),
+        max_wait=_number(body, "max_wait", "Longest retry wait", default.max_wait),
+        timeout=_number(body, "timeout", "Response timeout", default.timeout),
+        slow_down=body.get("slow_down") is not False,
     )
     if settings.timeout == 0:
         raise UiError("Response timeout must be above 0.")
@@ -393,8 +447,11 @@ class _Handler(BaseHTTPRequestHandler):
         app = self.server.app
         actions = {
             "/api/columns": app.read_columns,
+            "/api/fields": app.read_fields,
+            "/api/template": app.write_fields,
             "/api/check": app.check_inputs,
             "/api/run": app.start,
+            "/api/rate": app.change_rate,
             "/api/stop": lambda body: app.request_stop(),
         }
         action = actions.get(self.path)
