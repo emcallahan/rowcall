@@ -34,6 +34,26 @@ Drop `--dry-run` to send for real. JSONPlaceholder is a free fake API, so
 nothing is actually saved there. rowcall shows how many requests it is about
 to send and where, and waits for you to type `yes` (or pass `--yes`).
 
+## Use it in your browser
+
+```bash
+rowcall ui
+```
+
+This opens a page where you choose a CSV, write or open a template, check the
+rows, and send them. It follows the same rules as the command line.
+
+![The rowcall page after a check, with two problem rows](docs/ui.png)
+
+- It runs only on your computer. The address has a random key in it, so other
+  websites cannot use it.
+- Secrets come from environment variables. If one is not set, the page asks
+  for it and keeps it in memory until you close rowcall.
+- Results files go in the folder you started it from, or `--results-dir`.
+- Closing the tab does not stop a run. Use Stop on the page, or Ctrl+C in the
+  terminal. A request already in progress is allowed to finish.
+- `--port` picks a port, and `--no-browser` only prints the address.
+
 ## Safety
 
 - **Every row is checked first.** If any row has a problem (for example an
@@ -117,6 +137,7 @@ body:
 2. [x] Send requests and write a results CSV
 3. [x] Rate limiting, retries (honoring `Retry-After`), clean stop on Ctrl+C
 4. [x] Demo GIF and a first release (0.1.0)
+5. [x] A local page in the browser (`rowcall ui`)
 
 ## Later (not in version 1)
 

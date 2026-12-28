@@ -1,4 +1,8 @@
-"""Command-line entry point: rowcall run data.csv --template call.yaml [--dry-run]"""
+"""Command-line entry point.
+
+    rowcall run data.csv --template call.yaml [--dry-run]
+    rowcall ui
+"""
 
 from __future__ import annotations
 
@@ -6,20 +10,16 @@ import argparse
 import os
 import sys
 import time
-from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import Callable, Mapping, TextIO
 from urllib.parse import urlparse
 
-import requests
-
 from . import __version__
-from .csvio import CsvData, CsvError, Row, read_csv
+from .csvio import CsvError, read_csv
 from .results import ResultsWriter
-from .retry import RateLimiter, RetryingSender, RetryPolicy
+from .runner import CheckedRow, RowOutcome, RunSettings, check_rows, default_results_path, run_rows
 from .sender import SendResult, send
-from .template import RenderedRequest, RequestTemplate, TemplateError, load_template, render
+from .template import TemplateError, load_template
 
 EXIT_OK = 0
 EXIT_ROW_PROBLEMS = 1
@@ -93,6 +93,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="longest wait before one retry; give up if the server asks for longer (default: 60)",
     )
+
+    ui = sub.add_parser("ui", help="open rowcall as a page in your browser (runs only on this computer)")
+    ui.add_argument("--port", type=int, default=0, metavar="N", help="port to use (default: any free port)")
+    ui.add_argument(
+        "--results-dir", default=".", metavar="FOLDER", help="where to write results files (default: this folder)"
+    )
+    ui.add_argument("--no-browser", action="store_true", help="print the address instead of opening it")
     return parser
 
 
@@ -114,15 +121,11 @@ def main(
 
     if args.command == "run":
         return run_command(args, env, out, ask, interactive, sleep, send_fn)
+    if args.command == "ui":
+        from .ui import serve
+
+        return serve(args, env, out)
     return EXIT_USAGE
-
-
-@dataclass
-class CheckedRow:
-    row: Row
-    request: RenderedRequest | None  # real values, used for sending
-    preview: RenderedRequest | None  # secrets masked, safe to print
-    problem: str = ""
 
 
 def run_command(
@@ -220,72 +223,37 @@ def run_command(
         say(f"Error: cannot create {results_path}: {exc}")
         return EXIT_USAGE
 
-    counts = {"sent_ok": 0, "sent_failed": 0, "interrupted": 0, "not_sent": 0}
     total = len(ready)
-    position = 0  # index into `checked` of the row being worked on
-    interrupted = False
+    number = 0
 
-    with writer, requests.Session() as session:
+    def on_retry(attempt: int, result: SendResult, delay: float) -> None:
+        reason = writer.redact(result.error)
+        say(f"      {reason}, retrying in {delay:g}s (retry {attempt} of {args.retries})")
 
-        def on_retry(attempt: int, result: SendResult, delay: float) -> None:
-            reason = writer.redact(result.error)
-            say(f"      {reason}, retrying in {delay:g}s (retry {attempt} of {args.retries})")
+    def on_row(done: RowOutcome) -> None:
+        nonlocal number
+        if done.result is None:
+            return  # skipped or never sent: counted in the summary below
+        number += 1
+        result = done.result
+        tries = f", {done.attempts} attempts" if done.attempts > 1 else ""
+        if result.ok:
+            say(f"  [{number}/{total}] line {done.line}: {result.status} ({result.elapsed_ms} ms{tries})")
+        else:
+            say(f"  [{number}/{total}] line {done.line}: FAILED {writer.redact(result.error)}{tries}")
 
-        sender = RetryingSender(
-            send_fn=lambda request: send_fn(request, session, args.timeout),
-            policy=RetryPolicy(max_retries=args.retries, max_wait=args.max_wait),
-            limiter=RateLimiter(args.rate, sleep=sleep),
-            sleep=sleep,
+    say()
+    with writer:
+        finished = run_rows(
+            checked,
+            writer,
+            RunSettings(rate=args.rate, retries=args.retries, max_wait=args.max_wait, timeout=args.timeout),
+            on_row=on_row,
             on_retry=on_retry,
+            sleep=sleep,
+            send_fn=send_fn,
         )
-
-        say()
-        number = 0
-        try:
-            for position, item in enumerate(checked):
-                if item.problem:
-                    writer.write(item.row.line, item.row.values, "skipped", error=item.problem)
-                    continue
-                number += 1
-                result, attempts = sender.send(item.request)
-                outcome = "sent_ok" if result.ok else "sent_failed"
-                counts[outcome] += 1
-                writer.write(
-                    item.row.line,
-                    item.row.values,
-                    outcome,
-                    status=result.status,
-                    error=result.error,
-                    response=result.response_text,
-                    elapsed_ms=result.elapsed_ms,
-                    attempts=attempts,
-                )
-                tries = f", {attempts} attempts" if attempts > 1 else ""
-                if result.ok:
-                    say(f"  [{number}/{total}] line {item.row.line}: {result.status} ({result.elapsed_ms} ms{tries})")
-                else:
-                    say(f"  [{number}/{total}] line {item.row.line}: FAILED {writer.redact(result.error)}{tries}")
-        except KeyboardInterrupt:
-            interrupted = True
-            current = checked[position]
-            if not current.problem:
-                if sender.attempted:
-                    counts["interrupted"] += 1
-                    writer.write(
-                        current.row.line,
-                        current.row.values,
-                        "interrupted",
-                        error="stopped while this request was in progress; check whether it went through",
-                    )
-                else:
-                    counts["not_sent"] += 1
-                    writer.write(current.row.line, current.row.values, "not_sent", error="stopped before sending")
-            for item in checked[position + 1 :]:
-                if item.problem:
-                    writer.write(item.row.line, item.row.values, "skipped", error=item.problem)
-                else:
-                    counts["not_sent"] += 1
-                    writer.write(item.row.line, item.row.values, "not_sent", error="stopped before sending")
+    counts, interrupted = finished.counts, finished.interrupted
 
     say()
     if interrupted:
@@ -298,19 +266,6 @@ def run_command(
     if interrupted:
         return EXIT_INTERRUPTED
     return EXIT_OK if counts["sent_failed"] == 0 and not problems else EXIT_ROW_PROBLEMS
-
-
-def check_rows(template: RequestTemplate, data: CsvData, env: Mapping[str, str]) -> list[CheckedRow]:
-    checked: list[CheckedRow] = []
-    for row in data.rows:
-        try:
-            preview = render(template, row.values, env, mask_secrets=True)
-            request = render(template, row.values, env)
-        except TemplateError as exc:
-            checked.append(CheckedRow(row, None, None, str(exc)))
-            continue
-        checked.append(CheckedRow(row, request, preview))
-    return checked
 
 
 def show_previews(say: Callable[[str], None], items: list[CheckedRow]) -> None:
@@ -335,11 +290,6 @@ def show_problems(say: Callable[[str], None], problems: list[CheckedRow]) -> Non
         say(f"  line {item.row.line}: {item.problem}")
     if len(problems) > MAX_PROBLEMS_SHOWN:
         say(f"  ...and {len(problems) - MAX_PROBLEMS_SHOWN} more")
-
-
-def default_results_path(csv_path: str) -> Path:
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    return Path(f"results-{Path(csv_path).stem}-{stamp}.csv")
 
 
 if __name__ == "__main__":

@@ -78,9 +78,17 @@ class RenderedRequest:
 def load_template(path: str | Path) -> RequestTemplate:
     path = Path(path)
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         raise TemplateError(f"template file not found: {path}") from None
+    except UnicodeDecodeError:
+        raise TemplateError("template is not UTF-8 text") from None
+    return parse_template_text(text)
+
+
+def parse_template_text(text: str) -> RequestTemplate:
+    try:
+        raw = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise TemplateError(f"template is not valid YAML: {exc}") from None
     return parse_template(raw)

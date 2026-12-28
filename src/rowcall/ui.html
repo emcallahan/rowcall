@@ -1,0 +1,578 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rowcall</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23234e9c' d='M1 2h14v3H1zM1 7h14v3H1zM1 12h8v3H1z'/%3E%3C/svg%3E">
+<style>
+/* A roll book: pale green register paper, blue-black ink, red pencil for trouble. */
+:root {
+  color-scheme: light dark;
+  --paper: #e3ebe1; --sheet: #f8fbf6; --rule: #b7c8b6; --ink: #1b2a3c; --faint: #55645f;
+  --blue: #234e9c; --on-blue: #fff; --good: #2f7a4b; --bad: #b3261e; --bad-wash: #f7e3df; --blank: #cfdccd;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #14211c; --sheet: #1c2c26; --rule: #3c5247; --ink: #e4ede4; --faint: #a3b5aa;
+    --blue: #9dbcf5; --on-blue: #14233f; --good: #6cc48d; --bad: #ff9c90; --bad-wash: #43241f; --blank: #3a5045;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font: 16px/1.5 Seravek, "Gill Sans Nova", Candara, Ubuntu, Calibri, "Noto Sans", sans-serif;
+}
+header { padding: 20px 28px 16px; display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; }
+h1 { font-size: 26px; line-height: 1.1; margin: 0; }
+header p { margin: 0; color: var(--faint); }
+main { display: grid; grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr); border-top: 1px solid var(--rule); min-height: calc(100vh - 66px); }
+.inputs { padding: 24px 28px 40px; border-right: 1px solid var(--rule); }
+.roll { padding: 24px 28px 40px; background: var(--sheet); min-width: 0; }
+h2 { font-size: 19px; line-height: 1.3; margin: 0 0 8px; }
+h3 { font-size: 16px; margin: 0 0 6px; }
+.inputs section { margin-bottom: 26px; }
+.roll section { margin-top: 28px; }
+p { margin: 0 0 8px; max-width: 68ch; }
+.faint { color: var(--faint); }
+.bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+button, .pick {
+  font: inherit; font-weight: 600; color: var(--blue); background: var(--sheet); border: 1px solid var(--blue);
+  border-radius: 3px; padding: 6px 14px; cursor: pointer; display: inline-block;
+}
+button.main { background: var(--blue); color: var(--on-blue); padding: 9px 20px; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+:focus-visible, .pick:focus-within { outline: 3px solid var(--blue); outline-offset: 2px; }
+.pick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.drop { border: 1px dashed var(--faint); padding: 16px; border-radius: 3px; }
+.over { background: var(--sheet); outline: 2px solid var(--blue); }
+.name { overflow-wrap: anywhere; font-weight: 600; }
+textarea, input[type=password], input[type=number] {
+  font: 14px/1.5 var(--mono); color: var(--ink); background: var(--sheet); border: 1px solid var(--faint);
+  border-radius: 3px; padding: 8px 10px; width: 100%;
+}
+textarea { height: 270px; resize: vertical; display: block; white-space: pre; overflow: auto; }
+textarea::placeholder { color: var(--faint); opacity: 1; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; max-height: 116px; overflow: auto; padding: 3px; }
+.chips button { font: 13px/1.4 var(--mono); padding: 2px 8px; border-color: var(--rule); }
+.field { display: block; margin: 10px 0; }
+.pace { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; }
+summary { cursor: pointer; color: var(--blue); font-weight: 600; }
+.error { background: var(--bad-wash); border-left: 4px solid var(--bad); padding: 10px 14px; margin: 12px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+/* The roll: one mark per row, in file order. */
+.marks { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--mark, 14px), 1fr)); gap: 3px; margin: 14px 0 10px; }
+.marks i { height: 22px; background: var(--blank); }
+:is(.marks, .key) .ready { box-shadow: inset 0 0 0 1.5px var(--blue); background: none; }
+:is(.marks, .key) .sent_ok { background: var(--good); }
+:is(.marks, .key) :is(.problem, .skipped) { background: repeating-linear-gradient(135deg, var(--bad) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1.5px var(--bad); }
+:is(.marks, .key) :is(.sent_failed, .interrupted) { background: var(--bad); }
+:is(.marks, .key) .not_sent { background: var(--blank); }
+.key { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 14px; }
+.key span { display: inline-flex; align-items: center; gap: 6px; }
+.key i { background: var(--blank); width: 14px; height: 14px; }
+.count { font-size: 24px; line-height: 1.25; font-weight: 600; margin: 0; max-width: none; }
+.list { width: 100%; border-collapse: collapse; font-size: 15px; }
+.list th { text-align: left; font-weight: 600; color: var(--faint); }
+.list td, .list th { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--rule); vertical-align: top; overflow-wrap: anywhere; }
+.list td:not(:last-child), .list th:not(:last-child) { white-space: nowrap; overflow-wrap: normal; width: 1%; }
+.scroll { max-height: 340px; overflow: auto; }
+.list small { display: block; color: var(--faint); font: 13px/1.45 var(--mono); }
+.bad { color: var(--bad); font-weight: 600; }
+.good { color: var(--good); font-weight: 600; }
+pre { font: 13.5px/1.55 var(--mono); margin: 0; padding: 12px 14px; border: 1px solid var(--rule); overflow: auto; max-height: 340px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.between { justify-content: space-between; margin-bottom: 8px; }
+.path { font: 14px/1.5 var(--mono); overflow-wrap: anywhere; }
+label.tick { display: flex; gap: 8px; align-items: baseline; margin-bottom: 12px; }
+dialog { background: var(--sheet); color: var(--ink); border: 1px solid var(--ink); border-radius: 3px; padding: 24px 26px; width: min(480px, 92vw); }
+dialog::backdrop { background: rgb(10 25 20 / .5); }
+dialog .bar { margin-top: 18px; }
+@media (max-width: 860px) {
+  main { grid-template-columns: minmax(0, 1fr); }
+  .inputs { border-right: 0; border-bottom: 1px solid var(--rule); }
+  header, .inputs, .roll { padding-left: 18px; padding-right: 18px; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>rowcall</h1>
+  <p>One API call per row of a CSV. Nothing is sent until you confirm.</p>
+</header>
+<main>
+  <div class="inputs">
+    <fieldset id="inputs" style="border:0;margin:0;padding:0;min-width:0">
+    <section>
+      <h2>CSV</h2>
+      <div class="drop bar" id="csvDrop">
+        <label class="pick"><span id="csvPick">Choose CSV</span><input type="file" id="csvFile" accept=".csv,text/csv"></label>
+        <span id="csvInfo" class="faint">or drop it here</span>
+      </div>
+      <div class="error" id="csvError" role="alert" hidden></div>
+    </section>
+    <section>
+      <div class="bar between">
+        <h2 style="margin:0"><label for="template">Request template</label></h2>
+        <div class="bar">
+          <label class="pick">Open file<input type="file" id="templateFile" accept=".yaml,.yml,text/yaml"></label>
+          <button id="saveTemplate">Save a copy</button>
+        </div>
+      </div>
+      <textarea id="template" spellcheck="false" autocapitalize="off" aria-describedby="templateHelp"></textarea>
+      <div id="columns" hidden>
+        <div class="chips" id="chips"></div>
+      </div>
+      <p class="faint" id="templateHelp" style="margin-top:8px">Write <code>{{column}}</code> for a CSV value and <code>${NAME}</code> for a secret.</p>
+    </section>
+    <section id="secrets" hidden>
+      <h2>Secrets</h2>
+      <p class="faint">These aren't set in the terminal that started rowcall. Values entered here are kept in memory and never saved.</p>
+      <div id="secretFields"></div>
+    </section>
+    <section>
+      <details>
+        <summary>Pace and retries</summary>
+        <div class="pace">
+          <label class="field">Requests per second<input type="number" id="rate" min="0" step="any" value="5"></label>
+          <label class="field">Retries per row<input type="number" id="retries" min="0" step="1" value="3"></label>
+          <label class="field">Response timeout (seconds)<input type="number" id="timeout" min="1" step="any" value="30"></label>
+          <label class="field">Longest retry wait (seconds)<input type="number" id="max_wait" min="0" step="any" value="60"></label>
+        </div>
+        <p class="faint">0 requests per second means no limit. Rows are retried only when that can't do something twice.</p>
+      </details>
+    </section>
+    <button class="main" id="checkButton">Check rows</button>
+    </fieldset>
+  </div>
+
+  <div class="roll">
+    <p class="count" id="headline" aria-live="polite">No rows checked yet</p>
+    <p id="subline" class="faint">Choose a CSV and a template, then check the rows. Checking sends nothing.</p>
+    <div class="error" id="mainError" role="alert" hidden></div>
+    <div id="marks" class="marks" aria-hidden="true" hidden></div>
+    <div id="key" class="key" hidden></div>
+
+    <section id="sendArea" hidden>
+      <label class="tick" id="skipLabel"><input type="checkbox" id="skip"><span id="skipText"></span></label>
+      <button class="main" id="sendButton"></button>
+    </section>
+
+    <section id="runArea" hidden>
+      <div class="bar"><button id="stopButton">Stop</button><span id="retrying" class="faint"></span></div>
+    </section>
+
+    <section id="resultArea" hidden>
+      <h2>Results file</h2>
+      <p class="path" id="path"></p>
+      <div class="bar"><button class="main" id="download">Download results</button></div>
+    </section>
+
+    <section id="problemArea" hidden>
+      <h2>Rows with problems</h2>
+      <div class="scroll" tabindex="0" role="region" aria-label="Rows with problems"><table class="list"><tbody id="problems"></tbody></table></div>
+    </section>
+
+    <section id="rowArea" hidden>
+      <div class="bar between">
+        <h2 style="margin:0" id="rowTitle">Rows</h2>
+        <label><input type="checkbox" id="onlyBad"> Only rows that didn't succeed</label>
+      </div>
+      <div class="scroll" tabindex="0" role="region" aria-label="Rows sent">
+        <table class="list"><thead><tr><th>Line</th><th>Result</th><th>Details</th></tr></thead><tbody id="rows"></tbody></table>
+      </div>
+      <p class="faint" id="rowNote" hidden></p>
+    </section>
+
+    <section id="previewArea" hidden>
+      <div class="bar between">
+        <h2 style="margin:0" id="previewTitle"></h2>
+        <div class="bar"><button id="prev">Previous</button><button id="next">Next</button></div>
+      </div>
+      <pre id="preview" tabindex="0"></pre>
+    </section>
+  </div>
+</main>
+
+<dialog id="confirm" aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle"></h2>
+  <p id="confirmText"></p>
+  <div class="bar"><button class="main" id="confirmSend"></button><button id="confirmCancel" autofocus>Cancel</button></div>
+</dialog>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const key = location.hash.slice(1);
+const SHOWN = 200;
+const LABELS = {
+  ready: "Ready", problem: "With problems", sent_ok: "Succeeded", sent_failed: "Failed",
+  skipped: "Skipped", interrupted: "Interrupted", not_sent: "Not sent", waiting: "Waiting",
+};
+const BAD_FIRST = ["interrupted", "sent_failed", "problem", "skipped", "not_sent", "ready", "waiting", "sent_ok"];
+
+let csv = null;        // {name, data}
+let check = null;      // the last good check, or null if it no longer matches the inputs
+let page = 0;          // which preview is showing
+let version = 0;       // goes up with every input change, so a slow check can't overwrite newer inputs
+let picks = 0;         // the same, for choosing a CSV
+let states = [];       // one status per CSV row
+let run = null;        // the run being shown
+let finished = [];     // rows of that run, in order
+
+$("template").placeholder = `method: POST
+url: https://api.example.com/users/{{user_id}}
+headers:
+  Authorization: Bearer \${API_TOKEN}
+body:
+  email: "{{email}}"`;
+
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+const target = x => x.host_count === 1 ? x.hosts[0] : `${x.host_count} different hosts (${x.hosts.join(", ")}${x.host_count > x.hosts.length ? ", ..." : ""})`;
+function el(tag, text, cls) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
+function showError(id, message) { $(id).textContent = message || ""; $(id).hidden = !message; }
+function headline(big, small) {
+  if ($("headline").textContent !== big) $("headline").textContent = big;
+  $("subline").textContent = small || "";
+}
+
+async function call(path, body) {
+  let response;
+  try {
+    response = await fetch(path, {
+      method: body ? "POST" : "GET",
+      headers: { "X-Rowcall-Key": key, ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body && JSON.stringify(body),
+    });
+  } catch {
+    const lost = new Error("rowcall isn't answering. If it was closed in the terminal, start it again with: rowcall ui");
+    lost.lost = true;
+    throw lost;
+  }
+  if (path === "/api/results" && response.ok) return response.blob();
+  const reply = await response.json();
+  if (!response.ok) throw new Error(reply.error);
+  return reply;
+}
+
+/* Inputs */
+function readFile(file, how) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+    reader[how](file);
+  });
+}
+function changed() {
+  version++;
+  if (run?.active) return;
+  if (check || run) {
+    clearRight();
+    headline("Inputs changed", "Check the rows again before sending.");
+  }
+}
+async function useCsv(file) {
+  if (!file || $("inputs").disabled) return;
+  changed();
+  const mine = ++picks;
+  csv = null;
+  showError("csvError");
+  $("columns").hidden = true;
+  $("csvInfo").className = "faint";
+  $("csvInfo").textContent = `Reading ${file.name}`;
+  try {
+    const data = (await readFile(file, "readAsDataURL")).split(",")[1] || "";
+    const info = await call("/api/columns", { csv: data });
+    if (mine !== picks) return; // another file was chosen meanwhile
+    csv = { name: file.name, data };
+    $("csvPick").textContent = "Choose another";
+    $("csvInfo").className = "";
+    $("csvInfo").replaceChildren(el("span", file.name, "name"), ` ${plural(info.rows, "row")}`);
+    $("chips").replaceChildren(...info.columns.map(name => {
+      const chip = el("button", name);
+      chip.title = `Insert {{${name}}} into the template`;
+      chip.onclick = () => {
+        const box = $("template");
+        box.focus();
+        box.setRangeText(`{{${name}}}`, box.selectionStart, box.selectionEnd, "end");
+        changed();
+      };
+      return chip;
+    }));
+    $("columns").hidden = false;
+  } catch (error) {
+    if (mine !== picks) return;
+    $("csvInfo").textContent = "or drop it here";
+    showError("csvError", `${file.name}: ${error.message}`);
+  }
+}
+async function useTemplate(file) {
+  if (!file || $("inputs").disabled) return;
+  try { $("template").value = await readFile(file, "readAsText"); changed(); showError("mainError"); }
+  catch (error) { showError("mainError", error.message); }
+}
+$("csvFile").onchange = e => { useCsv(e.target.files[0]); e.target.value = ""; };
+$("templateFile").onchange = e => { useTemplate(e.target.files[0]); e.target.value = ""; };
+$("template").oninput = changed;
+for (const [id, use] of [["csvDrop", useCsv], ["template", useTemplate]]) {
+  const box = $(id);
+  box.ondragover = e => { e.preventDefault(); box.classList.add("over"); };
+  box.ondragleave = () => box.classList.remove("over");
+  box.ondrop = e => {
+    box.classList.remove("over");
+    if (e.dataTransfer.files.length) { e.preventDefault(); use(e.dataTransfer.files[0]); }
+  };
+}
+// A file dropped anywhere else would make the browser leave this page.
+window.addEventListener("dragover", e => e.preventDefault());
+window.addEventListener("drop", e => e.preventDefault());
+
+function save(blob, name) {
+  const a = el("a"); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+$("saveTemplate").onclick = () => save(new Blob([$("template").value], { type: "text/yaml" }), "template.yaml");
+
+function showSecrets(names) {
+  $("secrets").hidden = !names.length;
+  const old = secretValues();
+  $("secretFields").replaceChildren(...names.map(name => {
+    const label = el("label", name, "field"), input = el("input");
+    input.type = "password"; input.autocomplete = "off"; input.dataset.name = name; input.value = old[name] || "";
+    input.oninput = changed;
+    label.append(input);
+    return label;
+  }));
+}
+const secretValues = () => Object.fromEntries([...$("secretFields").querySelectorAll("input")].map(i => [i.dataset.name, i.value]));
+
+/* The roll */
+function clearRight() {
+  check = null; run = null; finished = []; states = [];
+  for (const id of ["marks", "key", "sendArea", "runArea", "resultArea", "problemArea", "rowArea", "previewArea"]) $(id).hidden = true;
+  showError("mainError");
+}
+function drawMarks() {
+  // Up to 600 marks. Beyond that each mark stands for several rows and shows the worst of them.
+  const each = Math.max(1, Math.ceil(states.length / 600));
+  const many = Math.ceil(states.length / each);
+  const box = $("marks");
+  if (box.childElementCount !== many) box.replaceChildren(...Array.from({ length: many }, () => el("i")));
+  box.style.setProperty("--mark", many > 200 ? "9px" : many > 60 ? "14px" : "22px");
+  const counts = {};
+  for (let m = 0; m < many; m++) {
+    let worst = "sent_ok";
+    for (let i = m * each; i < Math.min(states.length, (m + 1) * each); i++) {
+      counts[states[i]] = (counts[states[i]] || 0) + 1;
+      if (BAD_FIRST.indexOf(states[i]) < BAD_FIRST.indexOf(worst)) worst = states[i];
+    }
+    if (box.children[m].className !== worst) box.children[m].className = worst;
+  }
+  $("key").replaceChildren(...["ready", "waiting", "sent_ok", "sent_failed", "problem", "skipped", "interrupted", "not_sent"]
+    .filter(s => counts[s]).map(s => {
+      const item = el("span"), swatch = el("i", null, s);
+      item.append(swatch, `${counts[s].toLocaleString()} ${LABELS[s].toLowerCase()}`);
+      return item;
+    }));
+  if (each > 1) $("key").append(el("span", `Each mark is ${each} rows`, "faint"));
+  box.hidden = $("key").hidden = false;
+  return counts;
+}
+
+/* Check */
+$("checkButton").onclick = async () => {
+  clearRight();
+  if (!csv) return headline("Choose a CSV first", "");
+  if (!$("template").value.trim()) { headline("Add a request template first", ""); return $("template").focus(); }
+  const mine = version;
+  $("checkButton").disabled = true;
+  headline("Checking rows", "Checking sends nothing.");
+  try {
+    const reply = await call("/api/check", { csv: csv.data, csv_name: csv.name, template: $("template").value, secrets: secretValues() });
+    if (mine !== version) return headline("Inputs changed", "Check the rows again before sending.");
+    showSecrets(reply.secrets_needed);
+    if (reply.missing_columns.length || reply.secrets_missing.length) {
+      const says = [];
+      if (reply.missing_columns.length) says.push(`The template uses columns that aren't in the CSV: ${reply.missing_columns.join(", ")}`);
+      if (reply.secrets_missing.length) says.push(`Enter a value under Secrets for: ${reply.secrets_missing.join(", ")}`);
+      headline("Rows can't be checked yet", "");
+      showError("mainError", says.join("\n"));
+      if (!reply.missing_columns.length) [...$("secretFields").querySelectorAll("input")].find(i => !i.value.trim())?.focus();
+      return;
+    }
+    showCheck(reply);
+    if (matchMedia("(max-width: 860px)").matches) $("headline").scrollIntoView();
+  } catch (error) {
+    headline("Rows can't be checked yet", "");
+    showError("mainError", error.message);
+  } finally {
+    $("checkButton").disabled = false;
+  }
+};
+function showCheck(reply) {
+  check = reply; page = 0;
+  states = reply.lines.map(() => "ready");
+  for (const p of reply.problems) states[p.index] = "problem";
+  drawMarks();
+  const bad = reply.problems.length;
+  headline(bad ? `${reply.ready.toLocaleString()} of ${plural(states.length, "row")} ready` : `${states.length === 1 ? "The row is" : `All ${states.length.toLocaleString()} rows are`} ready`,
+    reply.ready ? `${reply.method} requests to ${target(reply)}. Nothing has been sent.` : "Nothing has been sent.");
+  $("problems").replaceChildren(...reply.problems.slice(0, SHOWN).map(p => {
+    const tr = el("tr"); tr.append(el("td", `Line ${reply.lines[p.index]}`), el("td", p.error)); return tr;
+  }));
+  if (bad > SHOWN) { const tr = el("tr"); tr.append(el("td", ""), el("td", `and ${(bad - SHOWN).toLocaleString()} more`)); $("problems").append(tr); }
+  $("problemArea").hidden = !bad;
+  $("sendArea").hidden = !reply.ready;
+  $("skip").checked = false;
+  $("skipLabel").hidden = !bad;
+  $("skipText").textContent = `Skip ${bad === 1 ? "the row" : `the ${bad.toLocaleString()} rows`} with problems and send the rest`;
+  $("sendButton").textContent = `Send ${plural(reply.ready, "request")}`;
+  $("sendButton").disabled = bad > 0;
+  $("previewArea").hidden = !reply.previews.length;
+  if (reply.previews.length) showPreview();
+}
+function showPreview() {
+  const all = check.previews, p = all[page];
+  $("previewTitle").textContent = `Preview of line ${p.line}`;
+  $("prev").disabled = page === 0;
+  $("next").disabled = page === all.length - 1;
+  $("preview").textContent = `${p.method} ${p.url}\n` + p.headers.map(([k, v]) => `${k}: ${v}\n`).join("") + (p.body == null ? "" : `\n${p.body}`);
+}
+$("prev").onclick = () => { page--; showPreview(); };
+$("next").onclick = () => { page++; showPreview(); };
+$("skip").onchange = () => { $("sendButton").disabled = !$("skip").checked; };
+
+/* Send */
+function settings() {
+  const out = {};
+  for (const id of ["rate", "retries", "timeout", "max_wait"]) {
+    const value = $(id).valueAsNumber;
+    if (!$(id).checkValidity() || Number.isNaN(value)) {
+      $(id).closest("details").open = true; $(id).reportValidity(); $(id).focus();
+      return null;
+    }
+    out[id] = value;
+  }
+  return out;
+}
+$("sendButton").onclick = () => {
+  const pace = settings();
+  if (!pace) return;
+  const n = plural(check.ready, "request");
+  $("confirmTitle").textContent = `Send ${check.ready.toLocaleString()} ${check.method} ${check.ready === 1 ? "request" : "requests"} to ${target(check)}?`;
+  const minutes = pace.rate ? check.ready / pace.rate / 60 : 0;
+  const says = [];
+  if (check.problems.length) says.push(`${plural(check.problems.length, "row")} with problems will be skipped.`);
+  if (pace.rate) says.push(`At up to ${pace.rate} per second this takes at least ${minutes >= 1 ? plural(Math.round(minutes), "minute") : plural(Math.max(1, Math.ceil(minutes * 60)), "second")}.`);
+  says.push("Requests that have gone out can't be taken back.");
+  $("confirmText").textContent = says.join(" ");
+  $("confirmSend").textContent = `Send ${n}`;
+  $("confirm").showModal();
+};
+$("confirmCancel").onclick = () => $("confirm").close();
+$("confirmSend").onclick = async () => {
+  $("confirm").close();
+  const pace = settings();
+  $("sendButton").disabled = true;
+  try {
+    const reply = await call("/api/run", { check_id: check.check_id, skip_invalid: $("skip").checked, ...pace });
+    showRun(reply.run);
+  } catch (error) {
+    $("sendButton").disabled = false;
+    showError("mainError", error.message);
+  }
+};
+
+function showRun(first) {
+  clearRight();
+  run = first;
+  states = first.lines.map(() => "waiting");
+  $("inputs").disabled = true;
+  $("runArea").hidden = $("rowArea").hidden = false;
+  $("stopButton").disabled = false; $("stopButton").textContent = "Stop";
+  $("onlyBad").checked = false;
+  follow(first);
+}
+async function follow(reply) {
+  for (;;) {
+    run = { ...run, ...reply };
+    for (const e of reply.events) { states[e.index] = e.outcome; finished.push(e); }
+    const counts = drawMarks();
+    if (reply.events.length || !finished.length) drawRows();
+    if (!reply.active && !reply.more) return endRun(counts);
+    headline(`Sending: ${finished.length.toLocaleString()} of ${plural(states.length, "row")} done`, `${run.method} requests to ${target(run)}`);
+    $("retrying").textContent = reply.stopping ? "Finishing the request in progress" : reply.retrying;
+    if (reply.stopping) { $("stopButton").disabled = true; $("stopButton").textContent = "Stopping"; }
+    for (let ok = false; !ok;) {
+      if (!reply.more) await new Promise(r => setTimeout(r, 300));
+      try {
+        const next = (await call(`/api/run?id=${run.id}&since=${reply.next}`)).run;
+        ok = true;
+        showError("mainError");
+        if (!next) return location.reload(); // another tab started a newer run
+        reply = next;
+      } catch (error) {
+        showError("mainError", error.message);
+        if (!error.lost) return;
+        await new Promise(r => setTimeout(r, 1500));
+      }
+    }
+  }
+}
+function endRun(counts) {
+  run.active = false;
+  $("inputs").disabled = false;
+  $("runArea").hidden = true;
+  const parts = ["sent_ok", "sent_failed", "skipped", "interrupted", "not_sent"].filter(s => counts[s]).map(s => `${counts[s].toLocaleString()} ${LABELS[s].toLowerCase()}`);
+  const big = run.crash ? "The run ended unexpectedly" : run.interrupted ? "Stopped" : "Done";
+  headline(`${big}: ${parts.join(", ")}`, `${run.csv_name}, ${run.method} requests to ${target(run)}. To send again, check the rows again.`);
+  if (run.crash) showError("mainError", `${run.crash}\nThe results file has every row finished before this. Rows still waiting are not in it, and the next one may have been sent.`);
+  $("path").textContent = run.path;
+  $("resultArea").hidden = false;
+}
+function drawRows() {
+  const only = $("onlyBad").checked;
+  const from = only ? finished.filter(e => e.outcome !== "sent_ok") : finished;
+  const shown = from.slice(-SHOWN).reverse(); // newest first
+  $("rows").replaceChildren(...shown.map(e => {
+    const tr = el("tr"), details = el("td");
+    const facts = [];
+    if (e.status) facts.push(e.error || `HTTP ${e.status}`); else if (e.error) facts.push(e.error);
+    if (e.ms != null) facts.push(`${e.ms} ms`);
+    if (e.attempts > 1) facts.push(`${e.attempts} attempts`);
+    details.append(facts.join(", "));
+    if (e.outcome === "sent_failed" && e.response) details.append(el("small", e.response));
+    tr.append(el("td", e.line), el("td", LABELS[e.outcome], e.outcome === "sent_ok" ? "good" : e.outcome === "not_sent" ? "" : "bad"), details);
+    return tr;
+  }));
+  $("rowNote").hidden = from.length <= SHOWN && from.length > 0;
+  $("rowNote").textContent = from.length ? `Showing the latest ${SHOWN} of ${from.length.toLocaleString()}. The results file has them all.` : only ? "Every row so far succeeded." : "Waiting for the first response.";
+}
+$("onlyBad").onchange = drawRows;
+$("stopButton").onclick = async () => {
+  $("stopButton").disabled = true; $("stopButton").textContent = "Stopping";
+  try { await call("/api/stop", {}); }
+  catch (error) { showError("mainError", error.message); $("stopButton").disabled = false; $("stopButton").textContent = "Stop"; }
+};
+$("download").onclick = async () => {
+  try { save(await call("/api/results"), run.path.split(/[\\/]/).pop()); }
+  catch (error) { showError("mainError", error.message); }
+};
+
+/* If the page was reloaded, pick up the run where it is. */
+(async () => {
+  try {
+    const { run: current } = await call("/api/run");
+    if (current) showRun(current);
+  } catch (error) {
+    headline("Not connected", "");
+    showError("mainError", error.message);
+    $("inputs").disabled = true;
+  }
+})();
+</script>
+</body>
+</html>

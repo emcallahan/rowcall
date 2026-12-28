@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `rowcall ui`: check, preview, and send from a page in your browser, served
+  only to your own computer
+- A CSV or template that is not UTF-8 text now gets a clear error instead of a
+  crash
+
 ## 0.1.0 - 2026-11-16
 
 First release.
