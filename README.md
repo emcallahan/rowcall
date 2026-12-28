@@ -46,6 +46,14 @@ rules as the command line.
 
 ![The rowcall page after a check, with two problem rows](docs/ui.png)
 
+- Add several CSV files to check them together and send them one after another.
+  While a file is being sent you can set up the next one and add it to the
+  queue. The queue waits for you if you press Stop, or if every request in a
+  file fails.
+- Save setups by name (the request, duplicates and pace) and switch between
+  them. Secrets typed into the page are not saved. Setups are kept in
+  `setups.json` in `%APPDATA%\rowcall` on Windows and `~/.config/rowcall`
+  elsewhere.
 - The fields you map and the template text are two views of the same request.
   Save the template and it works with `rowcall run` too.
 - It runs only on your computer. The address has a random key in it, so other
@@ -56,6 +64,17 @@ rules as the command line.
 - Closing the tab does not stop a run. Use Stop on the page, or Ctrl+C in the
   terminal. A request already in progress is allowed to finish.
 - `--port` picks a port, and `--no-browser` only prints the address.
+
+## Several files
+
+```bash
+rowcall run monday.csv tuesday.csv -t call.yaml
+```
+
+Every file is checked before anything is sent, and you confirm once. The files
+are sent in order, each with its own results file. If every request in a file
+fails, the rest are not started. Duplicates are looked for within each file, not
+across files.
 
 ## Safety
 

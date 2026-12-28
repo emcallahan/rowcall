@@ -10,17 +10,19 @@ import argparse
 import os
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping, TextIO
 from urllib.parse import urlparse
 
 from . import __version__
-from .csvio import CsvError, read_csv
+from .csvio import CsvData, CsvError, read_csv
 from .results import ResultsWriter
 from .retry import RateLimiter, describe_rate, parse_rate
-from .runner import CheckedRow, Matching, RowOutcome, RunSettings, check_rows, default_results_path, run_rows
+from .runner import CheckedRow, Matching, RowOutcome, RunSettings, RunSummary
+from .runner import check_rows, default_results_path, every_request_failed, run_rows
 from .sender import SendResult, send
-from .template import TemplateError, load_template
+from .template import RequestTemplate, TemplateError, load_template
 
 EXIT_OK = 0
 EXIT_ROW_PROBLEMS = 1
@@ -47,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="run a template against every row of a CSV")
-    run.add_argument("csv", help="input CSV file (first line must be column names, unless --no-header is given)")
+    run.add_argument("csv", nargs="+", help="input CSV file, or several to send one after another (first line must be column names, unless --no-header is given)")
     run.add_argument("-t", "--template", required=True, help="request template (YAML)")
     run.add_argument(
         "--no-header",
@@ -184,73 +186,55 @@ def run_command(
         say("Error: --match-on and --ignore-case only work together with --skip-duplicates.")
         return EXIT_USAGE
 
+    if args.results and len(args.csv) > 1:
+        say("Error: --results names one file, so it cannot be used with several CSV files.")
+        return EXIT_USAGE
+
     try:
         template = load_template(args.template)
-        data = read_csv(args.csv, header=not args.no_header)
-    except (TemplateError, CsvError) as exc:
+    except TemplateError as exc:
         say(f"Error: {exc}")
         return EXIT_USAGE
-
     say(f"Template: {template.method} {template.url}")
-    say(f"CSV:      {len(data.rows)} rows, columns: {', '.join(data.columns)}")
 
-    missing_columns = sorted(template.columns() - set(data.columns))
-    if missing_columns:
-        say(f"Error: the template uses column(s) not in the CSV: {', '.join(missing_columns)}")
-        return EXIT_USAGE
+    files: list[CheckedFile] = []
+    for path in args.csv:
+        if len(args.csv) > 1:
+            say()
+            say(f"{path}")
+        problem = check_file(path, template, args, env, say, files)
+        if problem:
+            say(f"Error: {problem}")
+            return EXIT_USAGE
+    problems = sum(len(f.problems) for f in files)
 
-    unknown = [name for name in args.match_on if name not in data.columns]
-    if unknown:
-        say(f"Error: --match-on names column(s) not in the CSV: {', '.join(unknown)}")
-        return EXIT_USAGE
-
-    missing_env = sorted(name for name in template.env_vars() if not env.get(name))
-    if missing_env:
-        say(f"Error: set these environment variable(s) first: {', '.join(missing_env)}")
-        return EXIT_USAGE
-
-    if not data.rows:
-        say("Nothing to do: the CSV has no data rows.")
-        return EXIT_OK
-
-    checked = check_rows(template, data, env, Matching(tuple(args.match_on), args.ignore_case))
-    problems = [c for c in checked if c.problem]
-    repeats = [c for c in checked if c.duplicate_of is not None]
-    ready = [c for c in checked if not c.skip_reason(args.skip_duplicates)]
-
-    if args.dry_run:
-        show_previews(say, ready[: max(args.show, 0)])
-
-    say()
-    say(f"Checked {len(checked)} rows: {len(ready)} ready, {len(problems)} with problems.")
-    show_problems(say, problems)
-    if repeats and args.skip_duplicates:
-        say(f"{len(repeats)} row(s) are duplicates of an earlier row and will be skipped.")
-    elif repeats:
-        say(f"{len(repeats)} row(s) make the same request as an earlier row. Add --skip-duplicates to send each once.")
-
-    if args.dry_run:
+    if args.dry_run and files:
         say()
         say("Dry run only. No requests were sent.")
         return EXIT_ROW_PROBLEMS if problems else EXIT_OK
+    if not files:
+        return EXIT_OK
 
     if problems and not args.skip_invalid:
         say()
         say("Nothing was sent. Fix the rows above, or rerun with --skip-invalid to send only the ready rows.")
         return EXIT_ROW_PROBLEMS
 
-    if not ready:
+    files = [f for f in files if f.ready]
+    if not files:
         say("Nothing to send.")
         return EXIT_ROW_PROBLEMS
 
-    hosts = sorted({urlparse(c.request.url).netloc for c in ready})
+    total = sum(len(f.ready) for f in files)
+    hosts = sorted({urlparse(c.request.url).netloc for f in files for c in f.ready})
     target = hosts[0] if len(hosts) == 1 else f"{len(hosts)} different hosts"
     say()
-    say(f"About to send {len(ready)} {template.method} request(s) to {target}.")
+    source = f" from {len(files)} files, one after another," if len(files) > 1 else ""
+    say(f"About to send {total} {template.method} request(s){source} to {target}.")
     if problems:
-        say(f"{len(problems)} row(s) with problems will be skipped.")
+        say(f"{problems} row(s) with problems will be skipped.")
     if args.rate > 0:
-        minutes = len(ready) / args.rate / 60
+        minutes = total / args.rate / 60
         if minutes >= 90:
             estimate = f"about {minutes / 60:.1f} hours"
         else:
@@ -265,18 +249,104 @@ def run_command(
             say("Cancelled. Nothing was sent.")
             return EXIT_CANCELLED
 
-    results_path = Path(args.results) if args.results else default_results_path(args.csv)
+    # One limiter for the whole queue, so a pace learned from one file carries over to the next.
+    limiter = RateLimiter(args.rate, sleep=sleep, slow_down=not args.fixed_rate)
     secrets = template.secret_values(env)
+    failed = False
+    for number, file in enumerate(files, start=1):
+        if len(files) > 1:
+            say()
+            say(f"File {number} of {len(files)}: {file.path}")
+        finished = send_file(file, args, secrets, limiter, say, sleep, send_fn)
+        if finished is None:
+            return EXIT_USAGE
+        failed = failed or finished.counts["sent_failed"] > 0
+        waiting = [f.path for f in files[number:]]
+        if finished.interrupted or (waiting and every_request_failed(finished.counts)):
+            if waiting:
+                if not finished.interrupted:
+                    say("Every request in that file failed, so the rest were not started.")
+                say(f"Not started: {', '.join(waiting)}")
+            return EXIT_INTERRUPTED if finished.interrupted else EXIT_ROW_PROBLEMS
+    return EXIT_ROW_PROBLEMS if failed or problems else EXIT_OK
+
+
+@dataclass
+class CheckedFile:
+    path: str
+    data: CsvData
+    checked: list[CheckedRow]
+    problems: list[CheckedRow]
+    ready: list[CheckedRow]
+
+
+def check_file(
+    path: str,
+    template: RequestTemplate,
+    args: argparse.Namespace,
+    env: Mapping[str, str],
+    say: Callable[..., None],
+    files: list[CheckedFile],
+) -> str:
+    """Check one CSV, show what was found, and add it to `files`. Returns what is wrong if it cannot be used."""
     try:
-        writer = ResultsWriter(results_path, data.columns, secrets)
+        data = read_csv(path, header=not args.no_header)
+    except CsvError as exc:
+        return str(exc)
+    say(f"CSV:      {len(data.rows)} rows, columns: {', '.join(data.columns)}")
+
+    missing_columns = sorted(template.columns() - set(data.columns))
+    if missing_columns:
+        return f"the template uses column(s) not in the CSV: {', '.join(missing_columns)}"
+    unknown = [name for name in args.match_on if name not in data.columns]
+    if unknown:
+        return f"--match-on names column(s) not in the CSV: {', '.join(unknown)}"
+    missing_env = sorted(name for name in template.env_vars() if not env.get(name))
+    if missing_env:
+        return f"set these environment variable(s) first: {', '.join(missing_env)}"
+    if not data.rows:
+        say("Nothing to do: the CSV has no data rows.")
+        return ""
+
+    checked = check_rows(template, data, env, Matching(tuple(args.match_on), args.ignore_case))
+    problems = [c for c in checked if c.problem]
+    repeats = [c for c in checked if c.duplicate_of is not None]
+    ready = [c for c in checked if not c.skip_reason(args.skip_duplicates)]
+    files.append(CheckedFile(path, data, checked, problems, ready))
+
+    if args.dry_run:
+        show_previews(say, ready[: max(args.show, 0)])
+    say()
+    say(f"Checked {len(checked)} rows: {len(ready)} ready, {len(problems)} with problems.")
+    show_problems(say, problems)
+    if repeats and args.skip_duplicates:
+        say(f"{len(repeats)} row(s) are duplicates of an earlier row and will be skipped.")
+    elif repeats:
+        say(f"{len(repeats)} row(s) make the same request as an earlier row. Add --skip-duplicates to send each once.")
+    return ""
+
+
+def send_file(
+    file: CheckedFile,
+    args: argparse.Namespace,
+    secrets: list[str],
+    limiter: RateLimiter,
+    say: Callable[..., None],
+    sleep: Callable[[float], None],
+    send_fn: Callable[..., SendResult],
+) -> RunSummary | None:
+    """Send one checked file. Returns None if its results file cannot be created."""
+    results_path = Path(args.results) if args.results else default_results_path(file.path)
+    try:
+        writer = ResultsWriter(results_path, file.data.columns, secrets)
     except FileExistsError:
         say(f"Error: {results_path} already exists. Choose another name with --results.")
-        return EXIT_USAGE
+        return None
     except OSError as exc:
         say(f"Error: cannot create {results_path}: {exc}")
-        return EXIT_USAGE
+        return None
 
-    total = len(ready)
+    total = len(file.ready)
     number = 0
 
     def on_retry(attempt: int, most: int, result: SendResult, delay: float) -> None:
@@ -298,11 +368,10 @@ def run_command(
         else:
             say(f"  [{number}/{total}] line {done.line}: FAILED {writer.redact(result.error)}{tries}")
 
-    limiter = RateLimiter(args.rate, sleep=sleep, slow_down=not args.fixed_rate)
     say()
     with writer:
         finished = run_rows(
-            checked,
+            file.checked,
             writer,
             RunSettings(
                 rate=args.rate,
@@ -318,21 +387,19 @@ def run_command(
             sleep=sleep,
             send_fn=send_fn,
         )
-    counts, interrupted = finished.counts, finished.interrupted
+    counts = finished.counts
 
     say()
-    if interrupted:
+    if finished.interrupted:
         say("Stopped by Ctrl+C. Every row is in the results file, including the ones not sent.")
     summary = f"{counts['sent_ok']} succeeded, {counts['sent_failed']} failed, {counts['skipped']} skipped"
-    if interrupted:
+    if finished.interrupted:
         summary += f", {counts['interrupted']} interrupted, {counts['not_sent']} not sent"
     say(f"Done: {summary}.")
     if limiter.slowed:
         say(f"Pace at the end: {describe_rate(limiter.per_second)}. Use a lower --rate next time to avoid the slowdown.")
     say(f"Results: {results_path}")
-    if interrupted:
-        return EXIT_INTERRUPTED
-    return EXIT_OK if counts["sent_failed"] == 0 and not problems else EXIT_ROW_PROBLEMS
+    return finished
 
 
 def show_previews(say: Callable[[str], None], items: list[CheckedRow]) -> None:

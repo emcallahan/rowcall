@@ -107,9 +107,19 @@ def check_rows(
     return checked
 
 
-def default_results_path(csv_path: str) -> Path:
+def default_results_path(csv_path: str, folder: Path = Path(".")) -> Path:
+    """A name that is not taken yet, even by another file with the same name sent in the same second."""
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    return Path(f"results-{Path(csv_path).stem}-{stamp}.csv")
+    name = f"results-{Path(csv_path).stem}-{stamp}"
+    path, number = folder / f"{name}.csv", 2
+    while path.exists():
+        path, number = folder / f"{name}-{number}.csv", number + 1
+    return path
+
+
+def every_request_failed(counts: Counter) -> bool:
+    """A sign that something is wrong with the setup, such as a bad key, and not with the rows."""
+    return counts["sent_failed"] > 0 and counts["sent_ok"] == 0
 
 
 def run_rows(

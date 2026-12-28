@@ -173,7 +173,7 @@ def test_retries_after_429_and_honors_retry_after(tmp_path, server):
     assert code == EXIT_OK
     assert len(server.received) == 2
     assert sleeps[0] == 2.0  # the server's Retry-After
-    assert "retrying in 2s (retry 1 of 3)" in out
+    assert "retrying in 2s (retry 1 of 8)" in out
     assert read_results(results)[0]["rowcall_attempts"] == "2"
 
 
@@ -311,3 +311,36 @@ def test_duplicate_options_are_checked(tmp_path, server):
     assert code == EXIT_USAGE and "--skip-duplicates" in out
     code, out, _ = run([*args, "--skip-duplicates", "--match-on", "nope"])
     assert code == EXIT_USAGE and "nope" in out
+
+
+def several(tmp_path, server, monkeypatch, *files, path="/items/{{id}}"):
+    _, template, _ = setup(tmp_path, server, [], path=path)
+    monkeypatch.chdir(tmp_path)
+    for name, ids in files:
+        (tmp_path / name).write_text("id,name\n" + "".join(f"{i},n\n" for i in ids), encoding="utf-8")
+    return ["run", *(name for name, _ in files), "-t", str(template), "--yes", "--rate", "0"]
+
+
+def test_several_files_are_sent_in_order(tmp_path, server, monkeypatch):
+    args = several(tmp_path, server, monkeypatch, ("a.csv", "12"), ("b.csv", "3"))
+    code, out, _ = run(args)
+    assert code == EXIT_OK
+    assert "About to send 3 POST request(s) from 2 files, one after another, to 127.0.0.1" in out
+    assert "File 2 of 2: b.csv" in out
+    assert [r["path"] for r in server.received] == ["/items/1", "/items/2", "/items/3"]
+    assert sorted(len(read_results(p)) for p in tmp_path.glob("results-*.csv")) == [1, 2]
+
+
+def test_nothing_is_sent_if_any_file_has_a_problem(tmp_path, server, monkeypatch):
+    args = several(tmp_path, server, monkeypatch, ("a.csv", "1"), ("b.csv", ["", "2"]))
+    assert run(args)[0] == EXIT_ROW_PROBLEMS
+    assert run([*args, "-o", "x.csv"])[0] == EXIT_USAGE
+    assert run(["run", "a.csv", "missing.csv", *args[3:]])[0] == EXIT_USAGE
+    assert server.received == []
+
+
+def test_queue_stops_when_every_request_in_a_file_failed(tmp_path, server, monkeypatch):
+    code, out, _ = run(several(tmp_path, server, monkeypatch, ("a.csv", "1"), ("b.csv", "2"), path="/fail/{{id}}"))
+    assert code == EXIT_ROW_PROBLEMS
+    assert "Not started: b.csv" in out and len(server.received) == 1
+

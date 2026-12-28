@@ -20,7 +20,7 @@ SECRET = "s3cret-token"
 
 @pytest.fixture
 def ui(tmp_path):
-    httpd = make_server({"TOKEN": SECRET}, tmp_path)
+    httpd = make_server({"TOKEN": SECRET, "ROWCALL_HOME": str(tmp_path / "settings")}, tmp_path)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base, key = address(httpd).split("/#")
 
@@ -31,9 +31,8 @@ def ui(tmp_path):
         return requests.post(base + path, json=body, headers=headers, timeout=10)
 
     yield SimpleNamespace(call=call, base=base, app=httpd.app, folder=tmp_path)
-    run = httpd.app.run
+    run = httpd.app.close()
     if run:
-        run.stop.set()
         run.thread.join(10)
     httpd.shutdown()
     httpd.server_close()
@@ -217,6 +216,101 @@ def test_slows_down_and_pace_can_be_changed_during_a_run(ui, server):
     assert ui.call("/api/rate", {"rate": -1}).status_code == 400
     assert wait_for(ui, lambda run: not run["active"] or run["chosen_pace"] == "50 per second")
     ui.call("/api/stop", {})
+
+
+def add(ui, server, name, rows, **options):
+    check = ui.call("/api/check", {**inputs(server, rows, options.pop("path", "/items/{{id}}")), "csv_name": name}).json()
+    reply = ui.call("/api/run", {"check_id": check["check_id"], "rate": 0, **options})
+    assert reply.status_code == 200, reply.text
+    return reply.json()["run"]["id"]
+
+
+def statuses(ui):
+    return [(q["name"], q["status"]) for q in ui.call("/api/run").json()["queue"]]
+
+
+def wait_until_idle(ui):
+    for _ in range(500):
+        if not any(status == "running" for _, status in statuses(ui)):
+            return statuses(ui)
+        time.sleep(0.02)
+    raise AssertionError("still running")
+
+
+def test_queue_sends_files_in_order_each_with_its_own_results(ui, server):
+    first = add(ui, server, "a.csv", [("1", "a"), ("2", "a")], rate=5)
+    second = add(ui, server, "a.csv", [("3", "b")])
+    third = add(ui, server, "c.csv", [("4", "c")])
+    assert statuses(ui) == [("a.csv", "running"), ("a.csv", "queued"), ("c.csv", "queued")]
+    assert [s for _, s in wait_until_idle(ui)] == ["done"] * 3
+    assert [r["path"] for r in server.received] == ["/items/1", "/items/2", "/items/3", "/items/4"]
+    runs = [ui.call(f"/api/run?id={i}").json()["run"] for i in (first, second, third)]
+    assert len({run["path"] for run in runs}) == 3
+    assert [len(saved(run)) for run in runs] == [2, 1, 1]
+    assert ui.call(f"/api/results?id={second}").text.count("sent_ok") == 1
+
+
+def test_several_files_can_be_checked_together(ui, server):
+    one = ui.call("/api/check", inputs(server, [("1", "a")])).json()["check_id"]
+    two = ui.call("/api/check", inputs(server, [("2", "a")], keep=True)).json()["check_id"]
+    assert ui.call("/api/run", {"check_id": one, "rate": 0}).status_code == 200
+    assert ui.call("/api/run", {"check_id": two, "rate": 0}).status_code == 200
+    wait_until_idle(ui)
+    assert len(server.received) == 2
+
+
+def test_stop_holds_the_queue_until_continued(ui, server):
+    add(ui, server, "a.csv", [("1", "a"), ("2", "a")], rate=0.01)
+    waiting = add(ui, server, "b.csv", [("3", "b")])
+    add(ui, server, "c.csv", [("4", "c")])
+    wait_for(ui, lambda run: run["events"])
+    ui.call("/api/stop", {})
+    assert [s for _, s in wait_until_idle(ui)] == ["stopped", "queued", "queued"]
+    assert "You stopped a.csv" in ui.call("/api/run").json()["hold"]
+    ui.call("/api/remove", {"id": waiting})
+    ui.call("/api/continue", {})
+    assert wait_until_idle(ui) == [("a.csv", "stopped"), ("c.csv", "done")]
+    assert [r["path"] for r in server.received] == ["/items/1", "/items/4"]
+
+
+def test_queue_holds_when_every_request_in_a_file_failed(ui, server):
+    # The long pace keeps the first file going until the second is in the queue.
+    add(ui, server, "a.csv", [("1", "a"), ("2", "a")], path="/fail/{{id}}", rate=5)
+    add(ui, server, "b.csv", [("3", "b")])
+    assert [s for _, s in wait_until_idle(ui)] == ["done", "queued"]
+    assert "Every request in a.csv failed" in ui.call("/api/run").json()["hold"]
+
+
+def test_a_file_being_sent_cannot_be_removed(ui, server):
+    going = add(ui, server, "a.csv", [("1", "a"), ("2", "a")], rate=0.01)
+    assert ui.call("/api/remove", {"id": going}).status_code == 409
+
+
+def test_finished_files_forget_their_secrets(ui, server):
+    add(ui, server, "a.csv", [("1", "a")])
+    wait_until_idle(ui)
+    assert ui.app.run.check is None and ui.app.run.writer.secrets == []
+
+
+def test_setups_are_saved_without_secrets(ui, tmp_path):
+    assert ui.call("/api/setups").json() == {"setups": {}}
+    setup = {"template": "url: https://x.example", "header": False, "duplicates": {"skip": True}, "pace": {"rate": "9"}}
+    reply = ui.call("/api/setups/save", {"name": "  Delete   people ", "setup": {**setup, "secrets": {"KEY": "typed-secret"}}})
+    assert reply.json() == {"name": "Delete people", "setups": {"Delete people": setup}}
+    ui.call("/api/setups/save", {"name": "another", "setup": setup})
+    assert list(ui.call("/api/setups").json()["setups"]) == ["another", "Delete people"]
+    assert "typed-secret" not in (tmp_path / "settings" / "setups.json").read_text(encoding="utf-8")
+    assert list(ui.call("/api/setups/delete", {"name": "another"}).json()["setups"]) == ["Delete people"]
+    assert ui.call("/api/setups/save", {"name": " ", "setup": setup}).status_code == 400
+
+
+def test_damaged_setups_file_is_never_overwritten(ui, tmp_path):
+    path = tmp_path / "settings" / "setups.json"
+    path.parent.mkdir()
+    path.write_text("{oops", encoding="utf-8")
+    assert "setups.json" in ui.call("/api/setups").json()["error"]
+    assert ui.call("/api/setups/save", {"name": "x", "setup": {}}).status_code == 400
+    assert path.read_text(encoding="utf-8") == "{oops"
 
 
 def test_missing_column_is_named(ui, server):

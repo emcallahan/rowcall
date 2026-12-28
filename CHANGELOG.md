@@ -22,6 +22,8 @@
   change the pace during a run
 - `429 Too Many Requests` gets up to 8 retries, so rows do not fail while a
   limit resets
+- Queue several files, on the page or with `rowcall run a.csv b.csv`
+- Save setups by name on the page
 - A CSV or template that is not UTF-8 text now gets a clear error instead of a
   crash
 

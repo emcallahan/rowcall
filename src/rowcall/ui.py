@@ -16,6 +16,7 @@ import math
 import secrets as random_secrets
 import threading
 import webbrowser
+from collections import Counter
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -31,14 +32,15 @@ from .runner import (
     Matching,
     RowOutcome,
     RunSettings,
-    RunSummary,
     StopRequested,
     check_rows,
     default_results_path,
+    every_request_failed,
     run_rows,
 )
 from .retry import RateLimiter, describe_rate
 from .sender import SendResult
+from .setups import SetupError, Setups, settings_folder
 from .template import TemplateError, parse_template_text
 
 MAX_UPLOAD = 200 * 1024 * 1024
@@ -84,33 +86,63 @@ class Check:
 
 @dataclass
 class Run:
+    """One file in the queue: waiting, being sent, or finished."""
+
     id: str
-    check: Check
-    path: Path
-    writer: ResultsWriter
+    csv_name: str
+    method: str
+    hosts: list[str]
+    lines: list[int]
     settings: RunSettings
+    check: Check | None  # dropped when finished, along with the secrets in it
+    status: str = "queued"  # then running, then done, stopped, or crashed
+    path: Path | None = None
+    writer: ResultsWriter | None = None
     limiter: RateLimiter | None = None
     events: list[dict] = field(default_factory=list)
+    counts: Counter = field(default_factory=Counter)
     retrying: str = ""
-    summary: RunSummary | None = None
+    pace: dict = field(default_factory=dict)  # how it stood at the end, as the limiter may be shared
     crash: str = ""
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
 
     @property
     def active(self) -> bool:
-        return self.summary is None and not self.crash
+        return self.status == "running"
 
 
 class App:
-    """Holds the last check and the last run. One run at a time."""
+    """Holds the last check and the queue of files. One file is sent at a time."""
 
     def __init__(self, env: Mapping[str, str], results_dir: Path):
         self.env = env
         self.results_dir = results_dir
+        self.setups = Setups(settings_folder(env))
         self.lock = threading.Lock()
-        self.check: Check | None = None
-        self.run: Run | None = None
+        self.checks: dict[str, Check] = {}
+        self.queue: list[Run] = []
+        self.run: Run | None = None  # the file started last
+        self.hold = ""  # why the files still waiting are not being started
+
+    def list_setups(self) -> dict:
+        try:
+            return {"setups": self.setups.all()}
+        except SetupError as exc:
+            raise UiError(str(exc)) from None
+
+    def save_setup(self, body: dict) -> dict:
+        try:
+            return {"name": self.setups.save(body.get("name"), body.get("setup")), **self.list_setups()}
+        except SetupError as exc:
+            raise UiError(str(exc)) from None
+
+    def delete_setup(self, body: dict) -> dict:
+        try:
+            self.setups.delete(body.get("name"))
+        except SetupError as exc:
+            raise UiError(str(exc)) from None
+        return self.list_setups()
 
     def read_columns(self, body: dict) -> dict:
         data = _csv_from(body)
@@ -134,9 +166,11 @@ class App:
             raise UiError(str(exc)) from None
 
     def check_inputs(self, body: dict) -> dict:
-        # Whatever was checked before no longer matches the page.
-        with self.lock:
-            self.check = None
+        # Whatever was checked before no longer matches the page, unless this is
+        # the next of several files being checked together.
+        if body.get("keep") is not True:
+            with self.lock:
+                self.checks.clear()
 
         data = _csv_from(body)
         try:
@@ -181,7 +215,7 @@ class App:
             skip_duplicates=skip,
         )
         with self.lock:
-            self.check = check
+            self.checks[check.id] = check
         reply.update(
             check_id=check.id,
             method=check.method,
@@ -197,35 +231,67 @@ class App:
         return reply
 
     def start(self, body: dict) -> dict:
+        """Put a checked file in the queue. It starts right away if nothing else is waiting or running."""
         settings = _settings(body)
         with self.lock:
-            if self.run and self.run.active:
-                raise UiError("A run is already in progress.", 409)
-            check = self.check
-            settings.skip_duplicates = bool(check and check.skip_duplicates)
-            if check is None or body.get("check_id") != check.id:
+            check = self.checks.get(str(body.get("check_id")))
+            if check is None:
                 raise UiError("The rows need to be checked again before sending.", 409)
             if check.problems and body.get("skip_invalid") is not True:
                 raise UiError("Some rows have problems. Fix them, or choose to skip them.")
             if check.problems == len(check.rows):
                 raise UiError("There are no ready rows to send.")
 
-            path = (self.results_dir / default_results_path(_file_name(check.csv_name))).resolve()
-            try:
-                writer = ResultsWriter(path, check.data.columns, check.secrets)
-            except OSError as exc:
-                raise UiError(f"Cannot create the results file {path}: {exc}") from None
-
             # A check can be sent once. A second click or tab cannot repeat it.
-            self.check = None
-            run = Run(random_secrets.token_hex(8), check, path, writer, settings)
-            run.limiter = RateLimiter(
-                settings.rate, sleep=lambda s: _sleep(run, s), slow_down=settings.slow_down, nap=0.25
+            del self.checks[check.id]
+            settings.skip_duplicates = check.skip_duplicates
+            run = Run(
+                id=random_secrets.token_hex(8),
+                csv_name=check.csv_name,
+                method=check.method,
+                hosts=check.hosts,
+                lines=[item.row.line for item in check.rows],
+                settings=settings,
+                check=check,
             )
-            self.run = run
-            run.thread = threading.Thread(target=self._work, args=(run,), name="rowcall-run")
-            run.thread.start()
+            self.queue.append(run)
+            self._start_next()
         return self.state(run.id, 0)
+
+    def _start_next(self) -> None:
+        """Start the next waiting file, if it is time to. Call with the lock held."""
+        waiting = [run for run in self.queue if run.status == "queued"]
+        if not waiting:
+            self.hold = ""
+        if not waiting or self.hold or any(run.active for run in self.queue):
+            return
+        run, before = waiting[0], self.run
+        if before and before.limiter and _same_pace(before, run):
+            run.limiter = before.limiter  # keep the pace learned from the file before
+            run.limiter.slowed = False
+        else:
+            run.limiter = RateLimiter(
+                run.settings.rate, sleep=lambda s: _sleep(run, s), slow_down=run.settings.slow_down, nap=0.25
+            )
+        run.limiter.sleep = lambda seconds: _sleep(run, seconds)
+        run.status = "running"
+        self.run = run
+        run.thread = threading.Thread(target=self._work, args=(run,), name="rowcall-run")
+        run.thread.start()
+
+    def _finish(self, run: Run, status: str) -> None:
+        with self.lock:
+            run.pace = _pace(run)
+            run.status, run.retrying, run.check = status, "", None
+            if run.writer:
+                run.writer.secrets = []
+            if status == "crashed":
+                self.hold = f"{run.csv_name} ended unexpectedly."
+            elif run.stop.is_set():
+                self.hold = f"You stopped {run.csv_name}."
+            elif every_request_failed(run.counts):
+                self.hold = f"Every request in {run.csv_name} failed, so something may be wrong with the setup."
+            self._start_next()
 
     def _work(self, run: Run) -> None:
         def before_row() -> None:
@@ -250,9 +316,12 @@ class App:
                 # Redact before cutting, so a secret is never left half-visible.
                 event["response"] = run.writer.redact(" ".join(done.result.response_text.split()))[:RESPONSE_SHOWN]
             run.retrying = ""
+            run.counts[done.outcome] += 1
             run.events.append(event)
 
         try:
+            run.path = default_results_path(_file_name(run.csv_name), self.results_dir.resolve())
+            run.writer = ResultsWriter(run.path, run.check.data.columns, run.check.secrets)
             with run.writer:
                 summary = run_rows(
                     run.check.rows,
@@ -264,45 +333,84 @@ class App:
                     sleep=lambda seconds: _sleep(run, seconds),
                     limiter=run.limiter,
                 )
-            run.summary = summary
+            status = "stopped" if summary.interrupted else "done"
         except Exception as exc:  # shown on the page, which would otherwise wait forever
-            run.crash = run.writer.redact(f"{type(exc).__name__}: {exc}")
+            message = f"{type(exc).__name__}: {exc}"
+            run.crash = run.writer.redact(message) if run.writer else message
+            status = "crashed"
+        self._finish(run, status)
 
     def state(self, run_id: str | None = None, since: int = 0) -> dict:
-        run = self.run
-        if run is None or (run_id and run_id != run.id):
-            return {"run": None}
-        # Read "active" before the events, so a finished run never looks finished with events missing.
-        active = run.active
+        with self.lock:
+            queue = [
+                {"id": r.id, "name": r.csv_name, "status": r.status, "total": len(r.lines), "counts": dict(r.counts)}
+                for r in self.queue
+            ]
+            about: dict[str, Any] = {"queue": queue, "hold": self.hold, "run": None}
+            run = next((r for r in self.queue if r.id == run_id), None) if run_id else self.run
+        if run is None:
+            return about
+        # Read the status before the events, so a finished run never looks finished with events missing.
+        status = run.status
+        active = status == "running"
         events = run.events[since : since + MAX_EVENTS_PER_REPLY]
         reply = {
             "id": run.id,
+            "status": status,
             "active": active,
+            "since": since,
             "stopping": active and run.stop.is_set(),
             "retrying": run.retrying,
             "crash": run.crash,
-            "pace": describe_rate(run.limiter.per_second),
-            "chosen_pace": describe_rate(run.limiter.chosen),
-            "slowed": run.limiter.slowed,
-            "interrupted": bool(run.summary and run.summary.interrupted),
-            "total": len(run.check.rows),
+            **(run.pace or _pace(run)),
+            "interrupted": status == "stopped",
+            "total": len(run.lines),
             "events": events,
             "next": since + len(events),
             "more": since + len(events) < len(run.events),
-            "path": str(run.path),
-            "csv_name": run.check.csv_name,
-            "method": run.check.method,
-            "hosts": run.check.hosts[:5],
-            "host_count": len(run.check.hosts),
+            "path": str(run.path or ""),
+            "csv_name": run.csv_name,
+            "method": run.method,
+            "hosts": run.hosts[:5],
+            "host_count": len(run.hosts),
         }
         if since == 0:
-            reply["lines"] = [item.row.line for item in run.check.rows]
-        return {"run": reply}
+            reply["lines"] = run.lines
+        return {**about, "run": reply}
 
     def request_stop(self) -> dict:
-        if self.run and self.run.active:
-            self.run.stop.set()
+        """Stop the file being sent. The ones waiting stay in the queue until continue_queue."""
+        with self.lock:
+            if self.run and self.run.active:
+                self.run.stop.set()
         return {}
+
+    def continue_queue(self) -> dict:
+        with self.lock:
+            self.hold = ""
+            self._start_next()
+        return {}
+
+    def remove(self, body: dict) -> dict:
+        """Take a file off the list. Results files stay where they are."""
+        with self.lock:
+            run = next((r for r in self.queue if r.id == body.get("id")), None)
+            if run and run.active:
+                raise UiError("This file is being sent. Stop it first.", 409)
+            if run:
+                self.queue.remove(run)
+                self._start_next()
+        return {}
+
+    def close(self) -> Run | None:
+        """Stop for good. Returns the run that was going, if any."""
+        with self.lock:
+            self.hold = "rowcall is closing."
+            self.queue = [r for r in self.queue if r.status != "queued"]
+            if self.run and self.run.active:
+                self.run.stop.set()
+                return self.run
+        return None
 
     def change_rate(self, body: dict) -> dict:
         rate = _number(body, "rate", "The pace", 0)
@@ -310,9 +418,9 @@ class App:
             self.run.limiter.set_rate(rate)
         return {}
 
-    def results(self) -> tuple[str, bytes]:
-        run = self.run
-        if run is None:
+    def results(self, run_id: str | None = None) -> tuple[str, bytes]:
+        run = next((r for r in self.queue if r.id == run_id), None) if run_id else self.run
+        if run is None or run.path is None:
             raise UiError("There are no results yet.", 404)
         try:
             return run.path.name, run.path.read_bytes()
@@ -358,6 +466,21 @@ def _file_name(name: str) -> str:
     """Just the file name, whatever the browser sent, with nothing a file system could object to."""
     name = name.replace("\\", "/").rsplit("/", 1)[-1]
     return "".join(c if c.isalnum() or c in " ._-" else "_" for c in name)[:100] or "data.csv"
+
+
+def _pace(run: Run) -> dict:
+    now = run.limiter.per_second if run.limiter else run.settings.rate
+    chosen = run.limiter.chosen if run.limiter else run.settings.rate
+    return {
+        "pace": describe_rate(now),
+        "chosen_pace": describe_rate(chosen),
+        "chosen_rate": chosen,
+        "slowed": bool(run.limiter and run.limiter.slowed),
+    }
+
+
+def _same_pace(a: Run, b: Run) -> bool:
+    return (a.settings.rate, a.settings.slow_down, a.hosts) == (b.settings.rate, b.settings.slow_down, b.hosts)
 
 
 def _sleep(run: Run, seconds: float) -> None:
@@ -436,8 +559,10 @@ class _Handler(BaseHTTPRequestHandler):
             since = query.get("since", ["0"])[0]
             run_id = query.get("id", [None])[0]
             self._send_json(self.server.app.state(run_id, int(since) if since.isdecimal() else 0))
+        elif url.path == "/api/setups":
+            self._send_json(self.server.app.list_setups())
         elif url.path == "/api/results":
-            _, content = self.server.app.results()
+            _, content = self.server.app.results(parse_qs(url.query).get("id", [None])[0])
             self._send(content, "text/csv; charset=utf-8")
         else:
             raise UiError("Not found.", 404)
@@ -446,12 +571,16 @@ class _Handler(BaseHTTPRequestHandler):
         self._check_key()
         app = self.server.app
         actions = {
+            "/api/setups/save": app.save_setup,
+            "/api/setups/delete": app.delete_setup,
             "/api/columns": app.read_columns,
             "/api/fields": app.read_fields,
             "/api/template": app.write_fields,
             "/api/check": app.check_inputs,
             "/api/run": app.start,
             "/api/rate": app.change_rate,
+            "/api/continue": lambda body: app.continue_queue(),
+            "/api/remove": app.remove,
             "/api/stop": lambda body: app.request_stop(),
         }
         action = actions.get(self.path)
@@ -540,10 +669,9 @@ def serve(args, env: Mapping[str, str], out: TextIO) -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        run = server.app.run
-        if run and run.active:
-            say("Stopping the run. Waiting for the request in progress to finish...")
-            run.stop.set()
+        run = server.app.close()
+        if run:
+            say("Stopping. Waiting for the request in progress to finish...")
             run.thread.join()
             say(f"Results: {run.path}")
         server.server_close()
