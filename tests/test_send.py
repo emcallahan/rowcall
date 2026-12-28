@@ -5,7 +5,8 @@ import json
 import pytest
 
 from rowcall.cli import EXIT_CANCELLED, EXIT_INTERRUPTED, EXIT_OK, EXIT_ROW_PROBLEMS, EXIT_USAGE, main
-from rowcall.sender import send
+from rowcall.runner import RowOutcome, may_have_worked
+from rowcall.sender import SendResult, send
 
 
 def setup(tmp_path, server, rows, path="/items/{{id}}", method="POST"):
@@ -344,3 +345,33 @@ def test_queue_stops_when_every_request_in_a_file_failed(tmp_path, server, monke
     assert code == EXIT_ROW_PROBLEMS
     assert "Not started: b.csv" in out and len(server.received) == 1
 
+
+def test_duplicates_across_files(tmp_path, server, monkeypatch):
+    args = several(tmp_path, server, monkeypatch, ("a.csv", "12"), ("b.csv", "2334"))
+    assert run([*args, "--across-files"])[0] == EXIT_USAGE  # needs --skip-duplicates
+    assert run([*args, "--skip-duplicates", "--across-files"])[0] == EXIT_OK
+    assert [r["path"] for r in server.received] == ["/items/1", "/items/2", "/items/3", "/items/4"]
+    second = next(rows for rows in map(read_results, tmp_path.glob("results-b-*.csv")))
+    assert [r["rowcall_error"] for r in second] == ["already sent from a.csv, line 3", "", "duplicate of line 3", ""]
+
+    server.received.clear()
+    run([*args, "--skip-duplicates"])
+    assert len(server.received) == 5  # without the option, each file is on its own
+
+
+@pytest.mark.parametrize(
+    "outcome, status, failure, expected",
+    [
+        ("sent_ok", 200, "", True),
+        ("interrupted", None, "", True),
+        ("sent_failed", 502, "http", True),
+        ("sent_failed", None, "timeout", True),
+        ("sent_failed", 401, "http", False),
+        ("sent_failed", None, "connect", False),
+        ("not_sent", None, "", False),
+        ("skipped", None, "", False),
+    ],
+)
+def test_what_counts_as_already_sent(outcome, status, failure, expected):
+    result = SendResult(status, False, "", "", 1, failure) if outcome.startswith("sent") else None
+    assert may_have_worked(RowOutcome(0, 2, outcome, "", result, 1)) is expected

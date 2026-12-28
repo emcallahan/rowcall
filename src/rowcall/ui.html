@@ -204,7 +204,8 @@ dialog .bar { margin-top: 18px; }
         <label class="tick"><input type="radio" name="match" id="matchColumns"> values in these columns</label>
         <div class="picks" id="matchList" role="group" aria-label="Columns to find duplicates by" hidden></div>
         <label class="tick" style="margin-top:10px"><input type="checkbox" id="ignoreCase"> Ignore upper and lower case</label>
-        <p class="faint">The first row is sent and the rest are skipped.</p>
+        <label class="tick"><input type="checkbox" id="acrossFiles"> Also skip rows already sent from another file in the queue</label>
+        <p class="faint">The first row is sent and the rest are skipped. Files are compared only if they use the same request and the same choices here. Clearing a file from the queue forgets its rows.</p>
       </div>
     </section>
     <section id="secrets" hidden>
@@ -474,13 +475,13 @@ function drawMatchList() {
   }));
 }
 function duplicates() {
-  return { skip: $("dedupe").checked, columns: $("matchColumns").checked ? matchOn : null, ignore_case: $("ignoreCase").checked };
+  return { skip: $("dedupe").checked, columns: $("matchColumns").checked ? matchOn : null, ignore_case: $("ignoreCase").checked, across_files: $("acrossFiles").checked };
 }
 function drawDuplicates() {
   $("dedupeOptions").hidden = !$("dedupe").checked;
   $("matchList").hidden = !$("matchColumns").checked;
 }
-$("dedupe").onchange = $("matchRequest").onchange = $("matchColumns").onchange = $("ignoreCase").onchange = () => { drawDuplicates(); changed(); };
+$("dedupe").onchange = $("matchRequest").onchange = $("matchColumns").onchange = $("ignoreCase").onchange = $("acrossFiles").onchange = () => { drawDuplicates(); changed(); };
 
 /* Saved setups */
 const PACE = ["rate", "rateUnit", "retries", "timeout", "max_wait"];
@@ -513,6 +514,7 @@ async function useSetup(name) {
   $("matchColumns").checked = Array.isArray(same.columns); $("matchRequest").checked = !Array.isArray(same.columns);
   matchOn = Array.isArray(same.columns) ? [...same.columns] : [];
   $("ignoreCase").checked = !!same.ignore_case;
+  $("acrossFiles").checked = !!same.across_files;
   for (const id of PACE) $(id).value = pace[id] ?? $(id).defaultValue ?? "1";
   $("slow_down").checked = pace.slow_down !== false;
   loaded = name;
@@ -913,6 +915,7 @@ $("sendButton").onclick = () => {
   if (list.length < checks.length) says.push(`Left out, with nothing to send: ${checks.filter(c => !list.includes(c)).map(c => c.name).join(", ")}.`);
   if (bad) says.push(`${plural(bad, "row")} with problems will be skipped.`);
   if (repeats) says.push(`${plural(repeats, "duplicate row")} will be ${check.skip_duplicates ? "skipped" : "sent too"}.`);
+  if (check.across_files && (list.length > 1 || queue.length)) says.push("Rows already sent from another file in the queue will be skipped as they come up.");
   if (pace.rate) says.push(`At up to ${$("rate").value} ${$("rateUnit").selectedOptions[0].text} this takes at least ${minutes >= 90 ? `${(minutes / 60).toFixed(1)} hours` : minutes >= 1 ? plural(Math.round(minutes), "minute") : plural(Math.max(1, Math.ceil(minutes * 60)), "second")}.`);
   says.push("Requests that have gone out can't be taken back.");
   $("confirmText").textContent = says.join(" ");

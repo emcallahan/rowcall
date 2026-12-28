@@ -32,10 +32,12 @@ from .runner import (
     Matching,
     RowOutcome,
     RunSettings,
+    SentRows,
     StopRequested,
     check_rows,
     default_results_path,
     every_request_failed,
+    find_sent,
     run_rows,
 )
 from .retry import RateLimiter, describe_rate
@@ -78,6 +80,8 @@ class Check:
     rows: list[CheckedRow]
     secrets: list[str]
     skip_duplicates: bool
+    sent: SentRows  # filled in while sending
+    across_files: bool
 
     @property
     def problems(self) -> int:
@@ -94,6 +98,7 @@ class Run:
     hosts: list[str]
     lines: list[int]
     settings: RunSettings
+    sent: SentRows  # kept while the file is on the list, for later files to compare with
     check: Check | None  # dropped when finished, along with the secrets in it
     status: str = "queued"  # then running, then done, stopped, or crashed
     path: Path | None = None
@@ -200,12 +205,13 @@ class App:
             secrets = template.secret_values(env)
         except TemplateError as exc:
             raise UiError(str(exc)) from None
-        skip, matching = _duplicates(body, data)
+        skip, across, matching = _duplicates(body, data)
+        csv_name = str(body.get("csv_name") or "data.csv")
         rows = check_rows(template, data, env, matching)
         ready = [item for item in rows if not item.problem]
         check = Check(
             id=random_secrets.token_hex(8),
-            csv_name=str(body.get("csv_name") or "data.csv"),
+            csv_name=csv_name,
             method=template.method,
             # Hosts come from the masked previews, in case a secret is part of one.
             hosts=sorted({urlparse(item.preview.url).netloc for item in ready}),
@@ -213,6 +219,8 @@ class App:
             rows=rows,
             secrets=secrets,
             skip_duplicates=skip,
+            sent=SentRows(csv_name, template, matching),
+            across_files=across,
         )
         with self.lock:
             self.checks[check.id] = check
@@ -225,6 +233,7 @@ class App:
             ready=len(ready),
             problems=[{"index": i, "error": item.problem} for i, item in enumerate(rows) if item.problem],
             skip_duplicates=skip,
+            across_files=across,
             repeats=[{"index": i, "of": item.duplicate_of} for i, item in enumerate(rows) if item.duplicate_of is not None],
             previews=[_preview(item) for item in ready[:MAX_PREVIEWS]],
         )
@@ -252,6 +261,7 @@ class App:
                 hosts=check.hosts,
                 lines=[item.row.line for item in check.rows],
                 settings=settings,
+                sent=check.sent,
                 check=check,
             )
             self.queue.append(run)
@@ -315,9 +325,14 @@ class App:
                 event["attempts"] = done.attempts
                 # Redact before cutting, so a secret is never left half-visible.
                 event["response"] = run.writer.redact(" ".join(done.result.response_text.split()))[:RESPONSE_SHOWN]
+            run.sent.add(run.check.rows[done.index], done)
             run.retrying = ""
             run.counts[done.outcome] += 1
             run.events.append(event)
+
+        def already_sent(key: bytes) -> str:
+            earlier = [r.sent for r in list(self.queue) if r is not run]
+            return find_sent(earlier, run.sent.scope, key)
 
         try:
             run.path = default_results_path(_file_name(run.csv_name), self.results_dir.resolve())
@@ -332,6 +347,7 @@ class App:
                     before_row=before_row,
                     sleep=lambda seconds: _sleep(run, seconds),
                     limiter=run.limiter,
+                    already_sent=already_sent if run.check.across_files else None,
                 )
             status = "stopped" if summary.interrupted else "done"
         except Exception as exc:  # shown on the page, which would otherwise wait forever
@@ -449,17 +465,17 @@ def _csv_from(body: dict) -> CsvData:
     return data
 
 
-def _duplicates(body: dict, data: CsvData) -> tuple[bool, Matching]:
+def _duplicates(body: dict, data: CsvData) -> tuple[bool, bool, Matching]:
     wanted = body.get("duplicates")
     if not isinstance(wanted, dict) or wanted.get("skip") is not True:
-        return False, Matching()
+        return False, False, Matching()
     names = wanted.get("columns")
     if names is not None:
         if not isinstance(names, list) or not names:
             raise UiError("Choose at least one column to find duplicates by, or compare the whole request.")
         if any(name not in data.columns for name in names):
             raise UiError("A column chosen for finding duplicates isn't in the CSV.")
-    return True, Matching(tuple(names or ()), wanted.get("ignore_case") is True)
+    return True, wanted.get("across_files") is True, Matching(tuple(names or ()), wanted.get("ignore_case") is True)
 
 
 def _file_name(name: str) -> str:

@@ -9,14 +9,14 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import Callable, Iterable, Mapping
 
 import requests
 
 from .csvio import CsvData, Row
 from .results import ResultsWriter
 from .retry import OnRetry, RateLimiter, RetryingSender, RetryPolicy
-from .sender import SendResult, send
+from .sender import FAIL_DROPPED, FAIL_OTHER, FAIL_TIMEOUT, SendResult, send
 from .template import RenderedRequest, RequestTemplate, TemplateError, render
 
 STOPPED_DURING = "stopped while this request was in progress; check whether it went through"
@@ -34,6 +34,7 @@ class CheckedRow:
     preview: RenderedRequest | None  # secrets masked, safe to print
     problem: str = ""
     duplicate_of: int | None = None  # line of the first row this one matches (see Matching)
+    key: bytes | None = None  # the same for rows that match, in any file checked the same way
 
     def skip_reason(self, skip_duplicates: bool) -> str:
         """Why this row will not be sent, or "" if it will be."""
@@ -103,7 +104,7 @@ def check_rows(
             continue
         key = matching.key(row, request)
         first = row.line if key is None else first_line.setdefault(key, row.line)
-        checked.append(CheckedRow(row, request, preview, duplicate_of=None if first == row.line else first))
+        checked.append(CheckedRow(row, request, preview, duplicate_of=None if first == row.line else first, key=key))
     return checked
 
 
@@ -115,6 +116,40 @@ def default_results_path(csv_path: str, folder: Path = Path(".")) -> Path:
     while path.exists():
         path, number = folder / f"{name}-{number}.csv", number + 1
     return path
+
+
+class SentRows:
+    """The rows of one file that were sent, so a later file can skip rows that match them.
+
+    Only counts requests that worked or may have worked. A row that was never
+    sent, or that the server clearly turned down, can still be sent from a later file.
+    """
+
+    def __init__(self, file_name: str, template: RequestTemplate, matching: Matching):
+        self.file_name = file_name
+        # Files are only compared when they make the same kind of request and match rows
+        # the same way. Deleting a customer is not a duplicate of updating them.
+        # Hashed, because a template can have secrets written into it.
+        self.scope = hashlib.sha256(repr((template, matching)).encode("utf-8")).hexdigest()
+        self._lines: dict[bytes, int] = {}
+
+    def add(self, item: CheckedRow, done: RowOutcome) -> None:
+        if item.key and may_have_worked(done):
+            self._lines.setdefault(item.key, done.line)
+
+    def find(self, key: bytes) -> str:
+        line = self._lines.get(key)
+        return "" if line is None else f"already sent from {self.file_name}, line {line}"
+
+
+def find_sent(earlier: Iterable[SentRows], scope: str, key: bytes) -> str:
+    return next((found for sent in earlier if sent.scope == scope and (found := sent.find(key))), "")
+
+
+def may_have_worked(done: RowOutcome) -> bool:
+    if done.outcome != "sent_failed":
+        return done.outcome in ("sent_ok", "interrupted")
+    return done.result.failure in (FAIL_TIMEOUT, FAIL_DROPPED, FAIL_OTHER) or done.result.status in (502, 504)
 
 
 def every_request_failed(counts: Counter) -> bool:
@@ -133,11 +168,13 @@ def run_rows(
     sleep: Callable[[float], None] = time.sleep,
     send_fn: Callable[..., SendResult] = send,
     limiter: RateLimiter | None = None,
+    already_sent: Callable[[bytes], str] | None = None,
 ) -> RunSummary:
     """Send every ready row in order, recording each one before reporting it.
 
     Ctrl+C or StopRequested ends the run early, and the remaining rows are
-    still written to the results file.
+    still written to the results file. `already_sent` is asked just before each
+    row, and says why to skip it, or "".
     """
     summary = RunSummary()
     limiter = limiter or RateLimiter(settings.rate, sleep=sleep, slow_down=settings.slow_down)
@@ -172,6 +209,8 @@ def run_rows(
                 if before_row:
                     before_row()
                 reason = item.skip_reason(settings.skip_duplicates)
+                if not reason and already_sent and item.key:
+                    reason = already_sent(item.key)
                 if reason:
                     record(index, "skipped", reason)
                     recorded += 1

@@ -219,7 +219,9 @@ def test_slows_down_and_pace_can_be_changed_during_a_run(ui, server):
 
 
 def add(ui, server, name, rows, **options):
-    check = ui.call("/api/check", {**inputs(server, rows, options.pop("path", "/items/{{id}}")), "csv_name": name}).json()
+    body = {**inputs(server, rows, options.pop("path", "/items/{{id}}")), "csv_name": name}
+    body["duplicates"] = options.pop("duplicates", None)
+    check = ui.call("/api/check", body).json()
     reply = ui.call("/api/run", {"check_id": check["check_id"], "rate": 0, **options})
     assert reply.status_code == 200, reply.text
     return reply.json()["run"]["id"]
@@ -279,6 +281,34 @@ def test_queue_holds_when_every_request_in_a_file_failed(ui, server):
     add(ui, server, "b.csv", [("3", "b")])
     assert [s for _, s in wait_until_idle(ui)] == ["done", "queued"]
     assert "Every request in a.csv failed" in ui.call("/api/run").json()["hold"]
+
+
+ACROSS = {"skip": True, "columns": ["name"], "ignore_case": True, "across_files": True}
+
+
+def test_rows_sent_from_an_earlier_file_are_skipped(ui, server):
+    add(ui, server, "a.csv", [("1", "Ann"), ("2", "Bob")], duplicates=ACROSS)
+    second = add(ui, server, "b.csv", [("3", "ANN"), ("4", "Cy")], duplicates=ACROSS)
+    wait_until_idle(ui)
+    events = ui.call(f"/api/run?id={second}").json()["run"]["events"]
+    assert [e["error"] for e in events] == ["already sent from a.csv, line 2", ""]
+    # A different request for the same people is not a duplicate.
+    add(ui, server, "c.csv", [("5", "Ann")], path="/other/{{id}}", duplicates=ACROSS)
+    # Nor is anything once the option is off.
+    add(ui, server, "d.csv", [("6", "Ann")], duplicates={**ACROSS, "across_files": False})
+    wait_until_idle(ui)
+    assert [r["path"] for r in server.received] == ["/items/1", "/items/2", "/items/4", "/other/5", "/items/6"]
+
+
+def test_rows_never_sent_from_a_stopped_file_are_still_sent_later(ui, server):
+    add(ui, server, "a.csv", [("1", "Ann"), ("2", "Bob")], duplicates=ACROSS, rate=0.01)
+    add(ui, server, "b.csv", [("3", "Ann"), ("4", "Bob")], duplicates=ACROSS)
+    wait_for(ui, lambda run: run["events"])
+    ui.call("/api/stop", {})
+    wait_until_idle(ui)
+    ui.call("/api/continue", {})
+    wait_until_idle(ui)
+    assert [r["path"] for r in server.received] == ["/items/1", "/items/4"]
 
 
 def test_a_file_being_sent_cannot_be_removed(ui, server):

@@ -19,8 +19,8 @@ from . import __version__
 from .csvio import CsvData, CsvError, read_csv
 from .results import ResultsWriter
 from .retry import RateLimiter, describe_rate, parse_rate
-from .runner import CheckedRow, Matching, RowOutcome, RunSettings, RunSummary
-from .runner import check_rows, default_results_path, every_request_failed, run_rows
+from .runner import CheckedRow, Matching, RowOutcome, RunSettings, RunSummary, SentRows
+from .runner import check_rows, default_results_path, every_request_failed, find_sent, run_rows
 from .sender import SendResult, send
 from .template import RequestTemplate, TemplateError, load_template
 
@@ -95,6 +95,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--ignore-case",
         action="store_true",
         help="with --skip-duplicates, treat upper and lower case as the same",
+    )
+    run.add_argument(
+        "--across-files",
+        action="store_true",
+        help="with --skip-duplicates, also skip rows that match one already sent from an earlier file",
     )
     run.add_argument("-y", "--yes", action="store_true", help="do not ask for confirmation before sending")
     run.add_argument(
@@ -182,8 +187,8 @@ def run_command(
         say("Error: --retries, --rate and --max-wait cannot be negative, and --timeout must be above 0.")
         return EXIT_USAGE
 
-    if (args.match_on or args.ignore_case) and not args.skip_duplicates:
-        say("Error: --match-on and --ignore-case only work together with --skip-duplicates.")
+    if (args.match_on or args.ignore_case or args.across_files) and not args.skip_duplicates:
+        say("Error: --match-on, --ignore-case and --across-files only work together with --skip-duplicates.")
         return EXIT_USAGE
 
     if args.results and len(args.csv) > 1:
@@ -233,6 +238,8 @@ def run_command(
     say(f"About to send {total} {template.method} request(s){source} to {target}.")
     if problems:
         say(f"{problems} row(s) with problems will be skipped.")
+    if args.across_files and len(files) > 1:
+        say("Rows that match one already sent from an earlier file will be skipped as they come up.")
     if args.rate > 0:
         minutes = total / args.rate / 60
         if minutes >= 90:
@@ -253,11 +260,14 @@ def run_command(
     limiter = RateLimiter(args.rate, sleep=sleep, slow_down=not args.fixed_rate)
     secrets = template.secret_values(env)
     failed = False
+    earlier: list[SentRows] = []
     for number, file in enumerate(files, start=1):
         if len(files) > 1:
             say()
             say(f"File {number} of {len(files)}: {file.path}")
-        finished = send_file(file, args, secrets, limiter, say, sleep, send_fn)
+        sent = SentRows(file.path, template, Matching(tuple(args.match_on), args.ignore_case))
+        finished = send_file(file, args, secrets, limiter, say, sleep, send_fn, sent, earlier)
+        earlier.append(sent)
         if finished is None:
             return EXIT_USAGE
         failed = failed or finished.counts["sent_failed"] > 0
@@ -334,6 +344,8 @@ def send_file(
     say: Callable[..., None],
     sleep: Callable[[float], None],
     send_fn: Callable[..., SendResult],
+    sent: SentRows,
+    earlier: list[SentRows],
 ) -> RunSummary | None:
     """Send one checked file. Returns None if its results file cannot be created."""
     results_path = Path(args.results) if args.results else default_results_path(file.path)
@@ -358,6 +370,7 @@ def send_file(
 
     def on_row(done: RowOutcome) -> None:
         nonlocal number
+        sent.add(file.checked[done.index], done)
         if done.result is None:
             return  # skipped or never sent: counted in the summary below
         number += 1
@@ -386,6 +399,7 @@ def send_file(
             limiter=limiter,
             sleep=sleep,
             send_fn=send_fn,
+            already_sent=(lambda key: find_sent(earlier, sent.scope, key)) if args.across_files else None,
         )
     counts = finished.counts
 

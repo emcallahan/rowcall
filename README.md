@@ -73,8 +73,8 @@ rowcall run monday.csv tuesday.csv -t call.yaml
 
 Every file is checked before anything is sent, and you confirm once. The files
 are sent in order, each with its own results file. If every request in a file
-fails, the rest are not started. Duplicates are looked for within each file, not
-across files.
+fails, the rest are not started. Duplicates are looked for within each file
+unless you add `--across-files` (see [Duplicates](#duplicates)).
 
 ## Safety
 
@@ -138,6 +138,12 @@ the rest as skipped in the results file. You choose what counts as a match:
 Add `--ignore-case` to any of these to treat `Ann@example.com` and
 `ann@example.com` as the same. Rows that are blank in every matched column are
 never treated as duplicates, and rows with problems are not compared.
+
+With several files, add `--across-files` to also skip rows that match one
+already sent from an earlier file. This is decided as each row comes up, so a
+row is only skipped if the earlier request worked or may have worked. Rows that
+were never sent, or that the API clearly turned down, are still sent. On the
+page, files are compared only if they use the same request and duplicate rules.
 
 ## Results file
 

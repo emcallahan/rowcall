@@ -8,7 +8,8 @@
   optional password, for APIs that use the API key as the username
 - `--skip-duplicates`: send only the first of each set of matching rows. Match
   on the whole request or on chosen columns (`--match-on`), and optionally
-  `--ignore-case`. The check points out repeated requests either way
+  `--ignore-case`. `--across-files` also skips rows already sent from an
+  earlier file. The check points out repeated requests either way
 - Map CSV columns to JSON fields on the page, including nested fields and lists
 - `{{column | number}}`, `{{column | true/false}}` and `{{column | optional}}`
 - `--no-header` for files whose first line is data
