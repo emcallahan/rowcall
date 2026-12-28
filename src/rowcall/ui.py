@@ -139,6 +139,10 @@ class App:
         if missing_columns or reply["secrets_missing"]:
             return reply
 
+        try:
+            secrets = template.secret_values(env)
+        except TemplateError as exc:
+            raise UiError(str(exc)) from None
         rows = check_rows(template, data, env)
         ready = [item for item in rows if not item.problem]
         check = Check(
@@ -149,7 +153,7 @@ class App:
             hosts=sorted({urlparse(item.preview.url).netloc for item in ready}),
             data=data,
             rows=rows,
-            secrets=list(env.values()),
+            secrets=secrets,
         )
         with self.lock:
             self.check = check

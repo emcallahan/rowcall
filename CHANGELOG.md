@@ -4,6 +4,8 @@
 
 - `rowcall ui`: check, preview, and send from a page in your browser, served
   only to your own computer
+- Basic auth: an `auth` section in the template takes a username and an
+  optional password, for APIs that use the API key as the username
 - A CSV or template that is not UTF-8 text now gets a clear error instead of a
   crash
 

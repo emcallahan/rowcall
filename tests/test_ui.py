@@ -124,6 +124,18 @@ def test_entered_secret_is_used_and_hidden(ui, server):
     assert "typed-in-secret" not in str(saved(run))
 
 
+def test_basic_auth_key_is_asked_for_and_hidden_when_encoded(ui, server):
+    body = inputs(server, [("1", "a")])
+    body["template"] = f"method: POST\nurl: {server.base_url}/echo-auth\nauth:\n  basic:\n    username: ${{API_KEY}}\n"
+    assert ui.call("/api/check", body).json()["secrets_missing"] == ["API_KEY"]
+    found = ui.call("/api/check", {**body, "secrets": {"API_KEY": "abc"}}).json()
+    assert ["Authorization", "Basic ****"] in found["previews"][0]["headers"]
+    ui.call("/api/run", {"check_id": found["check_id"], "rate": 0})
+    run = wait_for(ui)
+    assert server.received[0]["headers"]["Authorization"] == "Basic YWJjOg=="
+    assert "YWJjOg" not in str(run) + str(saved(run))
+
+
 def test_stop_accounts_for_every_row(ui, server):
     check = ui.call("/api/check", inputs(server, [(str(n), "a") for n in range(5)])).json()
     ui.call("/api/run", {"check_id": check["check_id"], "rate": 0.05})  # 20 seconds between rows

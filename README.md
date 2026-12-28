@@ -116,10 +116,31 @@ body:
 - `{{column}}` is filled in from the CSV row. Values in the URL are URL-encoded.
 - `${NAME}` is filled in from an environment variable, so secrets never live
   in the template or the CSV.
+- For HTTP Basic auth, use an `auth` section instead of an `Authorization`
+  header (see below).
 - A mapping or list `body` is sent as JSON. A text `body` is sent as-is.
 - A row with an empty value for a column the template uses is reported as a
   problem instead of being sent, so `DELETE /users/{{id}}` can never become
   `DELETE /users/`.
+
+### Basic auth
+
+Some APIs take the API key as a Basic auth username with an empty password.
+rowcall builds the encoded header for you:
+
+```yaml
+method: POST
+url: https://api.example.com/customers/delete
+auth:
+  basic:
+    username: ${API_KEY}
+    password: ""              # optional, empty if left out
+body:
+  email: "{{email}}"
+```
+
+The encoded value can be turned back into the key, so it is hidden everywhere
+the key is: in previews, on screen, and in the results file.
 
 ## Exit codes
 

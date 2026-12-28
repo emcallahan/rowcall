@@ -57,6 +57,7 @@ textarea { height: 270px; resize: vertical; display: block; white-space: pre; ov
 textarea::placeholder { color: var(--faint); opacity: 1; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; max-height: 116px; overflow: auto; padding: 3px; }
 .chips button { font: 13px/1.4 var(--mono); padding: 2px 8px; border-color: var(--rule); }
+.link { font: inherit; padding: 0; border: 0; background: none; text-decoration: underline; }
 .field { display: block; margin: 10px 0; }
 .pace { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; }
 summary { cursor: pointer; color: var(--blue); font-weight: 600; }
@@ -124,7 +125,8 @@ dialog .bar { margin-top: 18px; }
       <div id="columns" hidden>
         <div class="chips" id="chips"></div>
       </div>
-      <p class="faint" id="templateHelp" style="margin-top:8px">Write <code>{{column}}</code> for a CSV value and <code>${NAME}</code> for a secret.</p>
+      <p class="faint" id="templateHelp" style="margin-top:8px">Write <code>{{column}}</code> for a CSV value and <code>${NAME}</code> for a secret.
+        If the API uses Basic auth, <button class="link" id="addAuth">add a Basic auth section</button>.</p>
     </section>
     <section id="secrets" hidden>
       <h2>Secrets</h2>
@@ -334,6 +336,16 @@ function save(blob, name) {
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
+$("addAuth").onclick = () => {
+  const box = $("template"), auth = "auth:\n  basic:\n    username: ${API_KEY}\n    password: \"\"\n";
+  if (/^auth:/m.test(box.value)) { /* already there: just show it */ }
+  else if (box.value.trim()) { box.value = box.value.trimEnd() + "\n" + auth; changed(); }
+  else { box.value = box.placeholder.replace(/headers:\n.*\n/, auth) + "\n"; changed(); }
+  const at = box.value.search(/^auth:/m);
+  const name = box.value.indexOf("API_KEY", at);
+  box.focus();
+  if (name >= 0) box.setSelectionRange(name, name + 7); else box.setSelectionRange(at, at);
+};
 $("saveTemplate").onclick = () => save(new Blob([$("template").value], { type: "text/yaml" }), "template.yaml");
 
 function showSecrets(names) {

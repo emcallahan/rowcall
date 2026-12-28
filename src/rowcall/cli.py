@@ -213,7 +213,7 @@ def run_command(
             return EXIT_CANCELLED
 
     results_path = Path(args.results) if args.results else default_results_path(args.csv)
-    secrets = [env[name] for name in template.env_vars()]
+    secrets = template.secret_values(env)
     try:
         writer = ResultsWriter(results_path, data.columns, secrets)
     except FileExistsError:
