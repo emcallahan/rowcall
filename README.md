@@ -52,7 +52,8 @@ rules as the command line.
   file fails.
 - Paste a curl example from an API's docs into the template box or the URL box,
   and it is turned into a template. Keys in it are replaced with `${NAME}`. A
-  bare JSON example becomes the body of the request already there.
+  bare JSON example becomes the body of the request already there. Then use Map
+  columns to choose which of its fields, or parts of its URL, each column fills.
 - Save setups by name (the request, duplicates and pace) and switch between
   them. Secrets typed into the page are not saved. Setups are kept in
   `setups.json` in `%APPDATA%\rowcall` on Windows and `~/.config/rowcall`

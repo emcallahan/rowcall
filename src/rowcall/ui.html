@@ -76,6 +76,12 @@ select, .map input[type=text], #url {
 .map label { font-size: 14px; display: flex; gap: 6px; align-items: center; }
 .map .fixed { grid-column: 1 / -1; }
 .maphead { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 36px; gap: 8px; font-size: 14px; color: var(--faint); font-weight: 600; margin-bottom: 4px; }
+#mapper { width: min(640px, 94vw); }
+.mapper { list-style: none; margin: 12px 0 0; padding: 0; max-height: 50vh; overflow: auto; }
+.mapper li { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 6px 14px; align-items: center; padding: 10px 4px; border-top: 1px solid var(--rule); }
+.mapper b, .mapper small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mapper small { color: var(--faint); font-size: 14px; }
+.mapper input { grid-column: 2; font: 14px/1.4 var(--mono); color: var(--ink); background: var(--sheet); border: 1px solid var(--faint); border-radius: 3px; padding: 6px 8px; height: 36px; min-width: 0; }
 .setup select { flex: 1 1 150px; }
 .files, .queue { list-style: none; margin: 10px 0 0; padding: 0; }
 .files li, .queue li { display: flex; gap: 10px; align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--rule); }
@@ -177,7 +183,7 @@ dialog .bar { margin-top: 18px; }
       <div class="error" id="mapError" role="alert" hidden></div>
       <div class="maphead" id="mapHead" hidden><span>Value from</span><span>JSON field</span></div>
       <ul class="map" id="map"></ul>
-      <div class="bar" id="mapButtons"><button id="addField">Add field</button><button id="addAll">Add every column</button></div>
+      <div class="bar" id="mapButtons"><button id="mapColumns">Map columns</button><button id="addField">Add field</button></div>
       <p class="faint" id="unused" style="margin-top:10px" hidden></p>
     </section>
     <section>
@@ -189,7 +195,7 @@ dialog .bar { margin-top: 18px; }
         </div>
       </div>
       <textarea id="template" spellcheck="false" autocapitalize="off" aria-describedby="templateHelp"></textarea>
-      <div class="hold" id="curlNote" role="status" hidden></div>
+      <div class="hold" id="curlNote" role="status" hidden><p id="noteText"></p><button id="noteMap">Map columns</button></div>
       <div id="columns" hidden>
         <div class="chips" id="chips"></div>
       </div>
@@ -301,6 +307,16 @@ dialog .bar { margin-top: 18px; }
   <h2 id="confirmTitle"></h2>
   <p id="confirmText"></p>
   <div class="bar"><button class="main" id="confirmSend"></button><button id="confirmCancel" autofocus>Cancel</button></div>
+</dialog>
+
+<dialog id="mapper" aria-labelledby="mapperTitle">
+  <form method="dialog" id="mapperForm">
+    <h2 id="mapperTitle">Map columns</h2>
+    <p id="mapperText"></p>
+    <ul class="mapper" id="mapperRows"></ul>
+    <div class="error" id="mapperError" role="alert" hidden></div>
+    <div class="bar"><button class="main" id="mapperYes">Use these</button><button type="button" id="mapperNo">Cancel</button></div>
+  </form>
 </dialog>
 
 <dialog id="ask" aria-labelledby="askTitle">
@@ -460,7 +476,7 @@ async function useTemplate(file) {
 }
 $("csvFile").onchange = e => { const list = [...e.target.files]; e.target.value = ""; addFiles(list); };
 $("templateFile").onchange = e => { useTemplate(e.target.files[0]); e.target.value = ""; };
-$("template").oninput = () => textEdited(300);
+$("template").oninput = e => textEdited(e.inputType === "insertFromPaste" ? 0 : 300);
 $("header").onchange = loadFiles;
 
 /* Duplicates */
@@ -537,6 +553,7 @@ function ask(title, text, yes, value) {
 $("askNo").onclick = () => $("ask").close("");
 async function storeSetup(name) {
   showError("setupError");
+  if (reading) { await textRead(); await new Promise(r => setTimeout(r)); }
   const wrong = await syncing; // the text must match the fields before it is saved
   if (wrong) return showError("setupError", wrong);
   try {
@@ -589,10 +606,12 @@ $("url").addEventListener("paste", e => {
 });
 
 /* Fields and template text. The text is what gets checked and sent; the fields are a view of it. */
+let reading = null; // set while the text is being read, when the fields on the page are out of date
+const textRead = async () => { while (reading) await reading; };
 function textEdited(delay = 0) {
   changed();
   const mine = ++syncs;
-  syncing = (async () => {
+  const now = syncing = reading = (async () => {
     if (delay) await new Promise(r => setTimeout(r, delay));
     if (mine !== syncs) return syncing;
     try {
@@ -602,8 +621,8 @@ function textEdited(delay = 0) {
         const made = await call("/api/example", { example: text, before: lastTemplate, method: $("method").value, url: $("url").value.trim() });
         if (mine !== syncs) return syncing;
         $("template").value = made.template;
-        $("curlNote").textContent = [isCurl(text) ? "Converted from curl." : "Used this JSON as the body.", ...made.todo,
-          ...(made.template.includes("body:") ? ["Under JSON fields, choose which values come from your CSV. The rest are the same for every row."] : [])].join(" ");
+        $("noteText").textContent = [isCurl(text) ? "Converted from curl." : "Used this JSON as the body.", ...made.todo,
+          "Next, map your columns to its fields. Anything you don't map is the same for every row."].join(" ");
         $("curlNote").hidden = false;
       }
       const reply = await call("/api/fields", { template: $("template").value });
@@ -621,6 +640,7 @@ function textEdited(delay = 0) {
     drawFields();
     return "";
   })();
+  now.finally(() => { if (reading === now) reading = null; });
 }
 function mapReason(reason) {
   mapLocked = !!reason;
@@ -629,6 +649,7 @@ function mapReason(reason) {
 }
 let mapLocked = false;
 function fieldsEdited(withFields = true) {
+  if (reading) return textRead().then(() => fieldsEdited(withFields)); // the text is newer, so it wins
   changed();
   const mine = ++syncs;
   syncing = (async () => {
@@ -651,13 +672,15 @@ function fieldsEdited(withFields = true) {
     }
   })();
 }
-$("method").onchange = () => fieldsEdited();
-$("url").oninput = () => fieldsEdited();
+for (const [id, event] of [["method", "change"], ["url", "input"]]) $(id).addEventListener(event, async () => {
+  const chosen = $(id).value;
+  if (reading) { await textRead(); $(id).value = chosen; }
+  fieldsEdited();
+});
 
 const FIXED = "\u0000fixed"; // can't be a column name
 function drawFields() {
   $("mapHead").hidden = !fields.length;
-  $("addAll").disabled = !columns.length;
   $("map").replaceChildren(...fields.map((field, i) => {
     const row = el("li");
     const from = el("select"), path = el("input"), remove = el("button", "\u00d7", "remove");
@@ -705,10 +728,13 @@ function drawFields() {
   }));
   drawUnused();
 }
-function drawUnused() {
+function unusedColumns() {
   const text = $("template").value;
   const used = new Set(fields.map(f => f.column));
-  const left = columns.filter(name => !used.has(name) && !text.includes(`{{${name}}}`));
+  return columns.filter(name => !used.has(name) && !text.includes(`{{${name}}}`));
+}
+function drawUnused() {
+  const left = unusedColumns();
   $("unused").hidden = !left.length || mapLocked;
   $("unused").textContent = `Columns not used: ${left.join(", ")}`;
 }
@@ -719,16 +745,106 @@ function newField(column) {
   for (let n = 2; base && fields.some(f => f.path === path); n++) path = `${base}_${n}`;
   return { path, column, value: "", kind: "", optional: false };
 }
-$("addField").onclick = () => {
+$("addField").onclick = async () => {
+  await textRead();
   const used = new Set(fields.map(f => f.column));
   fields.push(newField(columns.find(name => !used.has(name)) ?? columns[0] ?? null));
   drawFields(); fieldsEdited();
   $("map").lastChild.querySelector("select").focus();
 };
-$("addAll").onclick = () => {
-  const used = new Set(fields.map(f => f.column));
-  for (const name of columns) if (!used.has(name)) fields.push(newField(name));
-  drawFields(); fieldsEdited();
+/* Map columns: choose where each unused column goes, starting from the fields already there. */
+const plain = text => String(text).toLowerCase().replace(/[^a-z0-9]/g, "");
+const lastPart = path => path.split(/[.[\]]+/).filter(Boolean).pop() || "";
+const looksLikeEmail = text => /\S@\S|email\s*protected/i.test(text);
+// Parts of the URL that docs leave to fill in: {id}, <id>, :id, list_id
+function urlParts() {
+  const path = $("url").value.replace(/^https?:\/\/[^/]*/i, "").split(/[?#]/)[0];
+  return [...new Set(path.split("/").filter(p => /^(\{[^{}]+\}|<[^<>]+>|:[a-z_]\w*|([a-z]\w*_)?id)$/i.test(p)))];
+}
+// APIs often take a pair such as identifier_key: "email" and identifier_value: the address itself.
+function valueFields() {
+  return fields.flatMap(field => {
+    const found = field.column === null && field.path.match(/^(.*?)(key|type)$/i);
+    if (!found) return [];
+    const path = found[1] + (found[2][0] === found[2][0].toUpperCase() ? "Value" : "value");
+    return [{ names: field.value, path, at: fields.findIndex(f => f.path === path) }];
+  });
+}
+function guess(column, taken) {
+  const free = choice => !taken.has(choice), name = plain(column);
+  const fixed = fields.map((f, i) => ({ ...f, choice: `field:${i}` })).filter(f => f.column === null && free(f.choice));
+  const seen = sample.map(row => row[columns.indexOf(column)]).find(v => v?.trim()) || "";
+  const pair = valueFields().find(p => plain(p.names) === name);
+  const choices = [
+    fixed.find(f => plain(f.path) === name || plain(lastPart(f.path)) === name)?.choice,
+    pair && (pair.at < 0 ? `new:${pair.path}` : fields[pair.at].column === null ? `field:${pair.at}` : null),
+    urlParts().filter(p => plain(p) === name).map(p => `url:${p}`)[0],
+    looksLikeEmail(seen) && fixed.find(f => looksLikeEmail(f.value))?.choice,
+  ];
+  return choices.find(c => c && free(c)) || (fields.length ? "" : "new:");
+}
+async function openMapper() {
+  await textRead();
+  const list = unusedColumns(), taken = new Set();
+  showError("mapperError");
+  $("mapperText").textContent = !columns.length ? "Add a CSV first, then map its columns." : !list.length ? "Every column is already used."
+    : fields.length ? "Send each column to a field that's already in the request, or add a new field." : "Each column gets its own JSON field. Change the names to what the API expects.";
+  $("mapperYes").hidden = !list.length;
+  $("mapperRows").replaceChildren(...list.map(column => {
+    const row = el("li"), about = el("div"), to = el("select"), name = el("input");
+    const option = (value, text, group = to) => { const o = el("option", text); o.value = value; group.append(o); };
+    const group = label => { const g = el("optgroup"); g.label = label; return g; };
+    const seen = sample.map(r => r[columns.indexOf(column)]).find(v => v?.trim());
+    about.append(el("b", column), el("small", seen ? `such as ${seen}` : "empty in the first rows"));
+    option("", "Don't send");
+    if (fields.length) {
+      const here = group("Fields in the request");
+      fields.forEach((f, i) => option(`field:${i}`, `${f.path} (now ${f.column === null ? f.value || "empty" : `from ${f.column}`})`, here));
+      to.append(here);
+    }
+    const parts = urlParts();
+    if (parts.length) { const url = group("In the URL"); for (const p of parts) option(`url:${p}`, `${p} in the URL`, url); to.append(url); }
+    const fresh = group("New field");
+    for (const p of valueFields()) if (p.at < 0) option(`new:${p.path}`, `${p.path} (new field)`, fresh);
+    option("new:", "New field, named below", fresh);
+    to.append(fresh);
+    to.value = guess(column, taken);
+    if (to.value && to.value !== "new:") taken.add(to.value);
+    to.setAttribute("aria-label", `Where ${column} goes`);
+    name.type = "text"; name.className = "path"; name.value = jsonName(column); name.spellcheck = false; name.autocapitalize = "off";
+    name.setAttribute("aria-label", `JSON field name for ${column}`);
+    name.hidden = to.value !== "new:";
+    to.onchange = () => { name.hidden = to.value !== "new:"; if (!name.hidden) name.focus(); };
+    row.dataset.column = column;
+    row.append(about, to, name);
+    return row;
+  }));
+  $("mapper").showModal();
+}
+$("mapColumns").onclick = $("noteMap").onclick = openMapper;
+$("mapperNo").onclick = () => $("mapper").close();
+$("mapperForm").onsubmit = e => {
+  e.preventDefault();
+  const picks = [...$("mapperRows").children].map(row => {
+    const choice = row.querySelector("select").value;
+    return { column: row.dataset.column, choice: choice === "new:" ? `new:${row.querySelector("input").value.trim()}` : choice };
+  }).filter(p => p.choice);
+  const used = new Set();
+  for (const { column, choice } of picks) {
+    const where = choice.slice(choice.indexOf(":") + 1);
+    if (choice === "new:") return showError("mapperError", `Give the new field for ${column} a name.`);
+    if (used.has(choice)) return showError("mapperError", `Two columns can't go to the same place. Check ${choice.startsWith("field:") ? fields[where].path : where}.`);
+    if (choice.startsWith("new:") && fields.some(f => f.path === where)) return showError("mapperError", `${where} is already in the request. Choose it from the list for ${column}.`);
+    used.add(choice);
+  }
+  for (const { column, choice } of picks) {
+    const where = choice.slice(choice.indexOf(":") + 1);
+    if (choice.startsWith("field:")) Object.assign(fields[where], { column, value: "" });
+    else if (choice.startsWith("url:")) $("url").value = $("url").value.split("/").map(p => p === where ? `{{${column}}}` : p.split(/[?#]/)[0] === where ? `{{${column}}}${p.slice(where.length)}` : p).join("/");
+    else fields.push({ ...newField(column), path: where });
+  }
+  $("mapper").close();
+  if (picks.length) { drawFields(); fieldsEdited(); }
 };
 for (const [id, use] of [["csvDrop", addFiles], ["template", list => useTemplate(list[0])]]) {
   const box = $(id);
@@ -748,7 +864,8 @@ function save(blob, name) {
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
-$("addAuth").onclick = () => {
+$("addAuth").onclick = async () => {
+  await textRead();
   const box = $("template"), before = box.value, auth = "auth:\n  basic:\n    username: ${API_KEY}\n    password: \"\"\n";
   if (!/^auth:/m.test(box.value)) box.value = box.value.trim() ? box.value.trimEnd() + "\n" + auth : `method: ${$("method").value}\nurl: ""\n` + auth;
   if (box.value !== before) textEdited();
@@ -811,6 +928,8 @@ $("checkButton").onclick = async () => {
   $("back").hidden = true;
   clearRight(); drawQueue();
   if (!files.length) return headline("Add a CSV first", "");
+  // Let anything clicked just before this, while the text was still being read, take effect first.
+  if (reading) { await textRead(); await new Promise(r => setTimeout(r)); }
   const mine = version;
   $("checkButton").disabled = true;
   headline("Checking rows", "Checking sends nothing.");

@@ -24,7 +24,8 @@
 - `429 Too Many Requests` gets up to 8 retries, so rows do not fail while a
   limit resets
 - Queue several files, on the page or with `rowcall run a.csv b.csv`
-- Paste a curl or JSON example on the page to turn it into a template
+- Paste a curl or JSON example on the page to turn it into a template, then map
+  your columns to its fields
 - Save setups by name on the page
 - A CSV or template that is not UTF-8 text now gets a clear error instead of a
   crash
